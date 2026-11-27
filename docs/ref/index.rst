@@ -17,6 +17,7 @@ User Reference
    layout
    layout_klayout
    layout_magic
+   render
    pnr
 
 .. _data-schema:
