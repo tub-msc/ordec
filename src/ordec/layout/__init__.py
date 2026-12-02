@@ -4,6 +4,7 @@
 from .helpers import *
 from .makevias import *
 from .gds_out import *
+from .render import render_png
 from .srouter import SRouter, SRouterException
 
 # Without __all__, Sphinx does not document the imported stuff.
@@ -18,6 +19,7 @@ __all__ = [
     'expand_instancearrays',
     'write_gds',
     'gds_text',
+    'render_png',
     'compare',
     'SRouter',
     'SRouterException',

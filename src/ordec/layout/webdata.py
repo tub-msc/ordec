@@ -12,11 +12,6 @@ from .style import (default_style, user_style_path, read_customization,
 INT32_MIN = -2**31
 INT32_MAX = 2**31 - 1
 
-# Whether LayoutPins of instantiated cells are shown (pin shape and name at
-# every placement). False matches the viewer before the hierarchical webdata,
-# which showed the pins of the requested layout only.
-SUBCELL_PINS = False
-
 def int32(values) -> np.ndarray:
     a = np.asarray(values, dtype=np.int64)
     if a.size and (a.min() < INT32_MIN or a.max() > INT32_MAX):
@@ -30,13 +25,21 @@ def td4_matrix(t: TD4I) -> tuple[int]:
     ey = t * Vec2I(0, 1) - o
     return (ex.x, ey.x, ex.y, ey.y, o.x, o.y)
 
-def transform_extent(m, extent):
-    """Bounding box of an extent (lx, ly, ux, uy) under matrix m."""
-    a, b, c, d, tx, ty = m
-    lx, ly, ux, uy = extent
-    xs = [a*x + b*y + tx for x in (lx, ux) for y in (ly, uy)]
-    ys = [c*x + d*y + ty for x in (lx, ux) for y in (ly, uy)]
-    return (min(xs), min(ys), max(xs), max(ys))
+# (a, b, c, d) of each orientation: an instance's matrix is that of its
+# orient, translated by its pos (see LayoutInstance.loc_transform). Building
+# the TD4 per instance is slow for layouts with many instances.
+D4_MATRIX = {o: td4_matrix(Vec2I(0, 0).transl() * o)[:4] for o in D4}
+
+def transform_extents(m: np.ndarray, extents: np.ndarray):
+    """Bounding box (lx, ly, ux, uy) of extents (n x 4) under matrices m
+    (n x 6), or None for n = 0."""
+    if not len(m):
+        return None
+    a, b, c, d, tx, ty = m.T
+    lx, ly, ux, uy = extents.T
+    xs = np.stack([a*x + b*y + tx for x in (lx, ux) for y in (ly, uy)])
+    ys = np.stack([c*x + d*y + ty for x in (lx, ux) for y in (ly, uy)])
+    return (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
 
 def union_extent(e1, e2):
     if e1 is None:
@@ -85,6 +88,9 @@ class WebdataBuilder:
             self.layers[nid] = {
                 'nid': nid,
                 'path': layer_name(layer),
+                # Pin layers hold the pins of LayoutPins and, in layouts read
+                # from GDS (e.g. standard cells), the pin shapes and labels.
+                'pin': layer.is_pinlayer,
                 **self.layer_styles.get(nid, NO_LAYER_STYLE),
                 # For resetting the layer to the default style in the viewer.
                 'default': self.default_layer_styles.get(nid, NO_LAYER_STYLE),
@@ -113,8 +119,7 @@ class WebdataBuilder:
             add_poly(poly.layer.nid, poly.vertices())
         for path in layout.all(LayoutPath):
             add_poly(path.layer.nid, path_to_poly_vertices(path))
-        pins = layout.all(LayoutPin) if cell_id == 0 or SUBCELL_PINS else ()
-        for pin in pins:
+        for pin in layout.all(LayoutPin):
             ref = pin.ref
             if isinstance(ref, LayoutPoly):
                 vertices = ref.vertices()
@@ -168,12 +173,9 @@ class WebdataBuilder:
         inst_matrices = []
         for inst in layout.all(LayoutInstance):
             check_ref_layers(layout, inst)
-            child = self.add_cell(inst.ref)
-            m = td4_matrix(inst.loc_transform())
-            inst_cells.append(child)
-            inst_matrices.append(m)
-            if self.extents[child] is not None:
-                extent = union_extent(extent, transform_extent(m, self.extents[child]))
+            pos = inst.pos
+            inst_cells.append(self.add_cell(inst.ref))
+            inst_matrices.append((*D4_MATRIX[inst.orient], pos.x, pos.y))
         for inst in layout.all(LayoutInstanceArray):
             check_ref_layers(layout, inst)
             child = self.add_cell(inst.ref)
@@ -181,14 +183,17 @@ class WebdataBuilder:
             for col in range(inst.cols):
                 for row in range(inst.rows):
                     off = col*inst.vec_col + row*inst.vec_row
-                    m = (a, b, c, d, tx + off.x, ty + off.y)
                     inst_cells.append(child)
-                    inst_matrices.append(m)
-                    if self.extents[child] is not None:
-                        extent = union_extent(extent, transform_extent(m, self.extents[child]))
+                    inst_matrices.append((a, b, c, d, tx + off.x, ty + off.y))
+        inst_cells = np.array(inst_cells, dtype=np.int64)
+        inst_matrices = np.array(inst_matrices, dtype=np.int64).reshape(-1, 6)
+        # Extents of the instances, of those whose cell has any.
+        has_extent = np.array([self.extents[c] is not None for c in inst_cells.tolist()], dtype=bool)
+        child_extents = np.array([self.extents[c] for c in inst_cells[has_extent].tolist()], dtype=np.int64).reshape(-1, 4)
+        extent = union_extent(extent, transform_extents(inst_matrices[has_extent], child_extents))
         cell['instances'] = {
             'cell': int32(inst_cells),
-            'transform': int32(np.array(inst_matrices, dtype=np.int64).reshape(-1)),
+            'transform': int32(inst_matrices.reshape(-1)),
         }
         self.extents[cell_id] = extent
         return cell_id
@@ -229,7 +234,7 @@ def webstyle(style: LayoutStyle | None, default: LayoutStyle | None,
         'default': websettings(default),
     }
 
-def webdata(layout: Layout.Frozen, customize: bool = False):
+def webdata(layout: Layout.Frozen, customize: bool = False, style: LayoutStyle | None = None):
     """
     Web viewer data (web/src/view/layout.js) of a layout, keeping its
     hierarchy: every distinct layout (the given one and all instantiated
@@ -242,9 +247,15 @@ def webdata(layout: Layout.Frozen, customize: bool = False):
             LayoutStyle (see LayoutStyle.customized); only for the live
             viewer, as it makes the result depend on a file outside the
             design.
+        style: LayoutStyle to use instead of the default one of the
+            layout's LayerStack (see default_style). It is then also the
+            style the viewer resets to.
     """
-    default = default_style(layout.ref_layers)
-    style = default
+    if style is None:
+        style = default_style(layout.ref_layers)
+    elif style.ref_layers.subgraph != layout.ref_layers.subgraph:
+        raise ValueError("The LayoutStyle refers to a different LayerStack than the layout.")
+    default = style
     customization = None
     if customize and default is not None:
         customization = read_customization(default.key)
