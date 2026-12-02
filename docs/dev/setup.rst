@@ -24,7 +24,7 @@ Setup with Nix (recommended)
 
        nix develop
        python3 setup.py build_ext --inplace
-       (cd web && npm ci)
+       npm ci --prefix web
 
 The shell sets the ``ORDEC_PDK_*`` variables and has ORDeC installed in editable mode, pointing to *src/* of the checkout. Entering the shell changes nothing in the checkout, so any number of shells can be open at once. The installed version is always ``0.dev0``, so ``ordec --version`` reports that. The C extensions are not under version control, so every checkout and git worktree needs the build once. A *.venv* left over from earlier versions of the shell is no longer used and can be deleted.
 

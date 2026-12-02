@@ -88,9 +88,10 @@ git clone https://github.com/tub-msc/ordec.git
 cd ordec
 nix develop
 python3 setup.py build_ext --inplace
+npm ci --prefix web
 ```
 
-The shell provides all tools and PDKs and runs ORDeC from the checkout; the second command builds its C extensions. See [docs/dev/setup.rst](docs/dev/setup.rst) for details.
+The shell provides all tools and PDKs and runs ORDeC from the checkout; `build_ext` builds its C extensions and `npm ci` installs the frontend dependencies (Vite etc.). See [docs/dev/setup.rst](docs/dev/setup.rst) for details.
 
 ## Motivation
 

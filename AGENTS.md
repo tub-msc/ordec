@@ -42,7 +42,7 @@ If `python3 -c 'import ordec; print(ordec.__file__)'` prints a path inside this 
 python3 setup.py build_ext --inplace
 
 # Install frontend dependencies (first time only)
-(cd web && npm ci)
+npm ci --prefix web
 
 # Install documentation dependencies (not needed in the Nix development shell)
 pip3 install -r docs/requirements.txt
