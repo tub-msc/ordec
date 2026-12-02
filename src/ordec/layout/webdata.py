@@ -25,13 +25,21 @@ def td4_matrix(t: TD4I) -> tuple[int]:
     ey = t * Vec2I(0, 1) - o
     return (ex.x, ey.x, ex.y, ey.y, o.x, o.y)
 
-def transform_extent(m, extent):
-    """Bounding box of an extent (lx, ly, ux, uy) under matrix m."""
-    a, b, c, d, tx, ty = m
-    lx, ly, ux, uy = extent
-    xs = [a*x + b*y + tx for x in (lx, ux) for y in (ly, uy)]
-    ys = [c*x + d*y + ty for x in (lx, ux) for y in (ly, uy)]
-    return (min(xs), min(ys), max(xs), max(ys))
+# (a, b, c, d) of each orientation: an instance's matrix is that of its
+# orient, translated by its pos (see LayoutInstance.loc_transform). Building
+# the TD4 per instance is slow for layouts with many instances.
+D4_MATRIX = {o: td4_matrix(Vec2I(0, 0).transl() * o)[:4] for o in D4}
+
+def transform_extents(m: np.ndarray, extents: np.ndarray):
+    """Bounding box (lx, ly, ux, uy) of extents (n x 4) under matrices m
+    (n x 6), or None for n = 0."""
+    if not len(m):
+        return None
+    a, b, c, d, tx, ty = m.T
+    lx, ly, ux, uy = extents.T
+    xs = np.stack([a*x + b*y + tx for x in (lx, ux) for y in (ly, uy)])
+    ys = np.stack([c*x + d*y + ty for x in (lx, ux) for y in (ly, uy)])
+    return (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
 
 def union_extent(e1, e2):
     if e1 is None:
@@ -165,12 +173,9 @@ class WebdataBuilder:
         inst_matrices = []
         for inst in layout.all(LayoutInstance):
             check_ref_layers(layout, inst)
-            child = self.add_cell(inst.ref)
-            m = td4_matrix(inst.loc_transform())
-            inst_cells.append(child)
-            inst_matrices.append(m)
-            if self.extents[child] is not None:
-                extent = union_extent(extent, transform_extent(m, self.extents[child]))
+            pos = inst.pos
+            inst_cells.append(self.add_cell(inst.ref))
+            inst_matrices.append((*D4_MATRIX[inst.orient], pos.x, pos.y))
         for inst in layout.all(LayoutInstanceArray):
             check_ref_layers(layout, inst)
             child = self.add_cell(inst.ref)
@@ -178,14 +183,17 @@ class WebdataBuilder:
             for col in range(inst.cols):
                 for row in range(inst.rows):
                     off = col*inst.vec_col + row*inst.vec_row
-                    m = (a, b, c, d, tx + off.x, ty + off.y)
                     inst_cells.append(child)
-                    inst_matrices.append(m)
-                    if self.extents[child] is not None:
-                        extent = union_extent(extent, transform_extent(m, self.extents[child]))
+                    inst_matrices.append((a, b, c, d, tx + off.x, ty + off.y))
+        inst_cells = np.array(inst_cells, dtype=np.int64)
+        inst_matrices = np.array(inst_matrices, dtype=np.int64).reshape(-1, 6)
+        # Extents of the instances, of those whose cell has any.
+        has_extent = np.array([self.extents[c] is not None for c in inst_cells.tolist()], dtype=bool)
+        child_extents = np.array([self.extents[c] for c in inst_cells[has_extent].tolist()], dtype=np.int64).reshape(-1, 4)
+        extent = union_extent(extent, transform_extents(inst_matrices[has_extent], child_extents))
         cell['instances'] = {
             'cell': int32(inst_cells),
-            'transform': int32(np.array(inst_matrices, dtype=np.int64).reshape(-1)),
+            'transform': int32(inst_matrices.reshape(-1)),
         }
         self.extents[cell_id] = extent
         return cell_id
