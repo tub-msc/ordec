@@ -83,13 +83,14 @@ class Layer(NonLeafNode):
 
 @public
 class RoutingSpec(SubgraphRoot):
-    """Routing specification for SRouter, decoupled from LayerStack."""
+    """Routing specification for SRouter and place and route, decoupled from
+    LayerStack."""
     wire_id = WIRE_DOMAIN | 3
     ref_layers = SubgraphRef(LayerStack, optional=False)
 
 @public
 class RoutingSpecLayer(Node):
-    """Per-layer routing parameters for SRouter."""
+    """Per-layer routing parameters for SRouter and place and route."""
     in_subgraphs = [RoutingSpec]
     wire_id = WIRE_DOMAIN | 4
 
@@ -112,6 +113,19 @@ class RoutingSpecLayer(Node):
 
     route_wire_width = Attr(int)
     route_wire_ext = Attr(int)
+
+    #: Design rules of a metal: minimum spacing and minimum area.
+    route_wire_space = Attr(int)
+    route_min_area = Attr(int)
+
+    #: Design rules of a via: minimum cut spacing, and the enclosure of a cut
+    #: by the metal below (bottom) and above (top), on all sides (enc) and on
+    #: at least one pair of opposite sides (endcap).
+    route_via_space = Attr(int)
+    route_enc_bottom = Attr(int)
+    route_endcap_bottom = Attr(int)
+    route_enc_top = Attr(int)
+    route_endcap_top = Attr(int)
 
     route_id_index = Index(route_id, unique=True)
     layer_index = Index(layer, unique=True)

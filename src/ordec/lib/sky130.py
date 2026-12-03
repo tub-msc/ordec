@@ -248,20 +248,23 @@ class SKY130(Cell):
     @viewgen_noctx
     def default_routing_spec(self):
         """
-        SRouter parameters for the met1..met5 stack. Wire widths sit at or
-        above the width minima, via cuts are the exact via.1a/via2.1a/via3.1/
-        via4.1 sizes, run-in pads cover the all-sides via enclosures (via.4a/b
-        55, via2.4 40, via3.4 60, m3.4 and m4.3 65, via4.4 190, m5.3 310) with
-        the wire supplying the endcap enclosure (via.5a/b, via2.5: 85, via3.5:
-        90), and standalone pads cover the endcap on all sides plus the
-        minimum metal areas (m1.6, m3.6, m4.4a, m5.4).
+        SRouter parameters for the li1..met5 stack. Wire widths sit at or
+        above the width minima, via cuts are the exact ct.1/via.1a/via2.1a/
+        via3.1/via4.1 sizes, run-in pads cover the all-sides via enclosures
+        (via.4a/b 55, via2.4 40, via3.4 60, m3.4 and m4.3 65, via4.4 190, m5.3
+        310) with the wire supplying the endcap enclosure (via.5a/b, via2.5:
+        85, via3.5: 90), and standalone pads cover the endcap on all sides
+        plus the minimum metal areas (li.6, m1.6, m3.6, m4.4a, m5.4).
+
+        The spacing, area and enclosure rules of each layer are given with
+        their rule names below.
         """
         layers = self.layers
         rs = RoutingSpec(ref_layers=layers)
 
         route_id = 0
 
-        def addmetal(layer, route_width, route_ext, route_via, route_pad):
+        def addmetal(layer, route_width, route_ext, route_via, route_pad, space, area):
             nonlocal route_id
             rs % RoutingSpecLayer(
                 layer=layer,
@@ -272,31 +275,46 @@ class SKY130(Cell):
                 route_via_height=route_via[1],
                 route_pad_width=route_pad[0],
                 route_pad_height=route_pad[1],
+                route_wire_space=space,
+                route_min_area=area,
             )
             route_id += 1
 
-        def addvia(layer, route_via):
+        def addvia(layer, route_via, space, enc_bottom, endcap_bottom, enc_top, endcap_top):
             nonlocal route_id
             rs % RoutingSpecLayer(
                 layer=layer,
                 route_id=route_id,
                 route_via_width=route_via[0],
                 route_via_height=route_via[1],
+                route_via_space=space,
+                route_enc_bottom=enc_bottom,
+                route_endcap_bottom=endcap_bottom,
+                route_enc_top=enc_top,
+                route_endcap_top=endcap_top,
             )
             route_id += 1
 
-        addmetal(layers.met1, 170, 160, (330, 270), (260, 260))
-        addvia(layers.via, (150, 150))
+        # li1 encloses mcon by 0, so the wire end just covers the cut.
+        addmetal(layers.li1, 170, 85, (330, 170), (170, 170), space=170, area=56100) # li.3, li.6
+        addvia(layers.mcon, (170, 170), space=190, # ct.2
+            enc_bottom=0, endcap_bottom=0, enc_top=30, endcap_top=60) # m1.4, m1.5
+        addmetal(layers.met1, 170, 160, (330, 270), (260, 260), space=140, area=83000) # m1.2, m1.6
+        addvia(layers.via, (150, 150), space=170, # via.2
+            enc_bottom=55, endcap_bottom=85, enc_top=55, endcap_top=85) # via.4a, via.5a, m2.4, m2.5
         # The 170 wire is narrower than via2's cut, so it cannot supply the 85
         # endcap (via2.5). The met2 run-in pad does, in x for all wire directions.
-        addmetal(layers.met2, 170, 200, (370, 300), (370, 280))
-        addvia(layers.via2, (200, 200))
-        addmetal(layers.met3, 300, 200, (500, 500), (330, 330))
-        addvia(layers.via3, (200, 200))
+        addmetal(layers.met2, 170, 200, (370, 300), (370, 280), space=140, area=67600) # m2.2, m2.6
+        addvia(layers.via2, (200, 200), space=200, # via2.2
+            enc_bottom=40, endcap_bottom=85, enc_top=65, endcap_top=65) # via2.4, via2.5, m3.4
+        addmetal(layers.met3, 300, 200, (500, 500), (330, 330), space=300, area=240000) # m3.2, m3.6
+        addvia(layers.via3, (200, 200), space=200, # via3.2
+            enc_bottom=60, endcap_bottom=90, enc_top=65, endcap_top=65) # via3.4, via3.5, m4.3
         # via4's enclosure sets the met4 pad on both ends of a stack.
-        addmetal(layers.met4, 300, 200, (1180, 1180), (1180, 1180))
-        addvia(layers.via4, (800, 800))
-        addmetal(layers.met5, 1600, 800, (2000, 2000), (1600, 1600))
+        addmetal(layers.met4, 300, 200, (1180, 1180), (1180, 1180), space=300, area=240000) # m4.2, m4.4a
+        addvia(layers.via4, (800, 800), space=800, # via4.2
+            enc_bottom=190, endcap_bottom=190, enc_top=310, endcap_top=310) # via4.4, m5.3
+        addmetal(layers.met5, 1600, 800, (2000, 2000), (1600, 1600), space=1600, area=4000000) # m5.2, m5.4
 
         return rs
 

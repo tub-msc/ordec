@@ -79,6 +79,10 @@ def test_route_stack():
     sr.wire((-12000, 11000))
     sr.layer(layers.met1)
     sr.wire((-12000, 8000))
+    sr.layer(layers.li1)
+    sr.wire((-15000, 8000))
+    sr.layer(layers.met2)
+    sr.wire((-15000, 11000))
     s.solve()
     assert sky130.run_drc(l.freeze(), use_tempdir=True).summary() == {}
 
