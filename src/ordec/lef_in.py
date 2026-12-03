@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Currently only supports generation of Symbols from LEF. In the future, it should
-also generate frame views (Layouts for routing).
+Generation of Symbols and abstracts (Layouts of the pin and obstruction
+geometry, for routing) from LEF.
 """
 
 
@@ -16,12 +16,13 @@ from .core import *
 class LefReaderException(Exception):
     pass
 
-def lef_discover(path, extlib: 'ExtLibrary'):
+def lef_discover(path, extlib: 'ExtLibrary', layers: LayerStack = None):
     import sc_leflib
 
     lef_data = sc_leflib.parse(str(path))
     symbol_specs = lef_symbol_specs(lef_data)
     symbol_funcs = {}
+    abstract_funcs = {}
     for cell_name, pin_spec in symbol_specs.items():
         symbol_funcs[cell_name] = partial(
             create_symbol,
@@ -29,7 +30,15 @@ def lef_discover(path, extlib: 'ExtLibrary'):
             name=cell_name,
             port_spec=pin_spec
         )
-    return symbol_funcs
+        if layers is not None:
+            abstract_funcs[cell_name] = partial(
+                create_abstract,
+                extlib=extlib,
+                name=cell_name,
+                macro=lef_data['macros'][cell_name],
+                layers=layers
+            )
+    return symbol_funcs, abstract_funcs
 
 
 def norm_keymap(d: dict[str, Any]) -> dict[str, Any]:
@@ -138,3 +147,34 @@ def create_symbol(extlib: 'ExtLibrary', name: str, port_spec: OrderedDict[str, t
                 sym[port_name][i] = Pin(**pin_kwargs)
     sym.place_pins(hpadding=3, vpadding=2)
     return sym.freeze()
+
+
+def create_abstract(extlib: 'ExtLibrary', name: str, macro: dict[str, Any], layers: LayerStack) -> Layout:
+    cell = extlib[name]
+    layout = Layout(ref_layers=layers, cell=cell, symbol=cell.symbol)
+    scale = int(R('1u') / layers.unit)
+
+    def add_rects(geoms):
+        rects = []
+        for geom in geoms:
+            try:
+                layer = layers[geom['layer']]
+            except QueryException:
+                raise LefReaderException(f"{name}: LEF layer {geom['layer']!r} is not in the layer stack.") from None
+            for shape in geom['shapes']:
+                if 'rect' not in shape:
+                    raise LefReaderException(f"{name}: LEF shapes other than RECT are not supported.")
+                rect = Rect4I(*(round(v * scale) for v in shape['rect']))
+                rects.append(layout % LayoutRect(layer=layer, rect=rect))
+        return rects
+
+    for pin_name, pin_data in macro['pins'].items():
+        for port in pin_data['ports']:
+            for rect in add_rects(port['layer_geometries']):
+                layout % LayoutPin(ref=rect, pin=cell.symbol[pin_name])
+    for port in macro.get('obs') or []:
+        add_rects(port)
+    size = macro['size']
+    layout % LayoutRect(layer=layers.prBoundary,
+        rect=Rect4I(0, 0, round(size['width'] * scale), round(size['height'] * scale)))
+    return layout.freeze()

@@ -19,6 +19,7 @@ class ExtLibrary:
     def __init__(self):
         self.layout_funcs = {}
         self.frame_funcs = {}
+        self.abstract_funcs = {}
         self.symbol_funcs = {}
         self.schematic_funcs = {}
 
@@ -53,13 +54,25 @@ class ExtLibrary:
         self.symbol_funcs |= symbol_funcs_add
         self.schematic_funcs |= schematic_funcs_add
 
-    def read_lef(self, path):
+    def read_lef(self, path, layers: LayerStack = None):
+        """
+        Add symbols, and with ``layers`` also abstracts, from a LEF file.
+
+        Args:
+            path: Filesystem path to a LEF file.
+            layers: The LayerStack the LEF layer names refer to. Without it,
+                no abstracts are added.
+        """
         from .lef_in import lef_discover
-        symbol_funcs_add = lef_discover(path, self)
+        symbol_funcs_add, abstract_funcs_add = lef_discover(path, self, layers)
         for name in symbol_funcs_add.keys():
             if name in self.symbol_funcs:
                 raise ExtLibraryError(f"Multiple symbol sources found for cell {name!r}.")
+        for name in abstract_funcs_add.keys():
+            if name in self.abstract_funcs:
+                raise ExtLibraryError(f"Multiple abstract sources found for cell {name!r}.")
         self.symbol_funcs |= symbol_funcs_add
+        self.abstract_funcs |= abstract_funcs_add
 
     def read_verilog(self, verilog: str):
         """
@@ -140,6 +153,16 @@ class ExtLibraryCell(Cell):
         except KeyError:
             raise ExtLibraryError(f"No layout source found for cell {self.name!r}.") from None
         return frame_func()
+
+    @viewgen_noctx
+    def abstract(self) -> Layout:
+        """The pin and obstruction geometry and the boundary, from LEF."""
+        logger.debug("generating abstract %s", self.name)
+        try:
+            abstract_func = self.extlib.abstract_funcs[self.name]
+        except KeyError:
+            raise ExtLibraryError(f"No abstract source found for cell {self.name!r}.") from None
+        return abstract_func()
 
     @viewgen_noctx
     def symbol(self) -> Symbol:
