@@ -105,6 +105,10 @@ class ServerKey:
         return self.key.hex()
 
     def authenticate(self, other_b16: str) -> bool:
+        # The token comes straight from the client: a missing (None) or
+        # non-ASCII token would make compare_digest raise instead of fail.
+        if not isinstance(other_b16, str) or not other_b16.isascii():
+            return False
         return secrets.compare_digest(self.token(), other_b16)
 
     def query_string_local(self, module: str, views: list) -> str:

@@ -306,15 +306,17 @@ def test_view_exception_structured(proto_server):
     finally:
         c.close()
 
-def test_auth_error_structured(proto_server):
-    """Operational errors (here: a bad auth token) use the same structured
+@pytest.mark.parametrize('auth', ['wrong-token', None])
+def test_auth_error_structured(proto_server, auth):
+    """Operational errors (here: a bad or missing auth token, the latter
+    sent by a browser without a stored token) use the same structured
     dict shape as tracebacks (see server.py message_exception), so the
     frontend never has to special-case plain strings."""
     url, key = proto_server
     sock = connect(url)
     try:
         sock.send(cbor2.dumps({'msg': 'source', 'srctype': 'python',
-            'src': 'x = 1\n', 'auth': 'wrong-token'}))
+            'src': 'x = 1\n', 'auth': auth}))
         msg = cbor2.loads(sock.recv(timeout=30))
         assert msg['msg'] == 'exception'
         exc = msg['exception']
