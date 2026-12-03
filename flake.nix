@@ -129,13 +129,18 @@
           url = "https://github.com/efabless/volare/releases/download/sky130-fa87f8f4bbcc7255b6f0c0fb506960f531ae2392/sky130_fd_pr.tar.zst";
           sha256 = "41dc9098541ed3329eba4ec7f5dfd1422eb09e94b623ea1f6dc3895f9ccebf63";
         })
+        (pkgs.fetchurl {
+          url = "https://github.com/efabless/volare/releases/download/sky130-fa87f8f4bbcc7255b6f0c0fb506960f531ae2392/sky130_fd_sc_hd.tar.zst";
+          sha256 = "d4081b3c0fbfa2afe31dba789c03157ad137ea08b11910e2c8b3ec81b2a61bf6";
+        })
       ];
       nativeBuildInputs = [ pkgs.zstd ];
       sourceRoot = ".";
       dontBuild = true;
       dontFixup = true;
+      # The standard cells' Liberty files (0.9 GB) go, ORDeC does not read them.
       installPhase = ''
-        rm -r sky130{A,B}/libs.tech/{xschem,openlane}
+        rm -r sky130{A,B}/libs.tech/{xschem,openlane} sky130{A,B}/libs.ref/sky130_fd_sc_hd/lib
         mkdir $out
         mv sky130A sky130B $out/
       '';
