@@ -1831,12 +1831,12 @@ def test_fstring_concat_two_empty_fstrings_guard():
 def test_viewgen_docstring():
     # A leading docstring in a viewgen body must become the generated
     # function's docstring, not an inert statement.
-    ord_string = (
-        "cell Foo:\n"
-        "    viewgen drc(self) -> DrcReport:\n"
-        '        """Run DRC on the layout."""\n'
-        "        . = run_drc(self.layout)\n"
-    )
+    ord_string = dedent('''\
+        cell Foo:
+            viewgen drc(self) -> DrcReport:
+                """Run DRC on the layout."""
+                . = run_drc(self.layout)
+        ''')
     fn = ord_to_py(ord_string).body[0].body[0]
     assert ast.get_docstring(fn) == "Run DRC on the layout."
 

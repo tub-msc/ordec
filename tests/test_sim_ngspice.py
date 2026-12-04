@@ -4,6 +4,7 @@
 import re
 import pytest
 import subprocess
+from textwrap import dedent
 
 from ordec.sim.ngspice import ngspice_batch, NgspiceError, _ngspice_executable
 from ordec.sim.simulator import parse_signal_name
@@ -133,9 +134,15 @@ def write_synthetic_rawfile(path, n_vars=3, times=(), is_complex=False,
     """Build a rawfile as ngspice batch mode would while still writing:
     header with 'No. Points: 0', then one row per entry in times."""
     flags = "complex" if is_complex else "real"
-    header = ("Title: synthetic\nDate: today\nPlotname: Transient Analysis\n"
-        f"Flags: {flags}\nNo. Variables: {n_vars}\nNo. Points: 0\n"
-        "Variables:\n")
+    header = dedent(f"""\
+        Title: synthetic
+        Date: today
+        Plotname: Transient Analysis
+        Flags: {flags}
+        No. Variables: {n_vars}
+        No. Points: 0
+        Variables:
+        """)
     header += "".join(f"\t{i}\tv{i}\tvoltage\n" for i in range(n_vars))
     header += "Binary:\n"
     data = b""

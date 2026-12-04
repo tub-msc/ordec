@@ -4,6 +4,7 @@
 import pytest
 import cmath
 import math
+from textwrap import dedent
 from ordec.schematic import Netlister, NgspiceOptions
 from ordec.core import R
 from .lib import sim as lib_test
@@ -305,8 +306,14 @@ def test_sim_iexpr_shunt():
 def test_netlist_options():
     options = NgspiceOptions(temp=80, reltol="1e-4", itl4=50, method="gear", solver="klu", noopac=True)
     h = SimHierarchy.from_schematic(lib_test.ResdivFlatTb().schematic)
-    assert (".option temp=8.0e1\n.option reltol=1.0e-4\n.option itl4=50\n"
-        ".option method=gear\n.option klu\n.option noopac\n") in h.simulate(options=options).netlister.out()
+    assert dedent("""\
+        .option temp=8.0e1
+        .option reltol=1.0e-4
+        .option itl4=50
+        .option method=gear
+        .option klu
+        .option noopac
+        """) in h.simulate(options=options).netlister.out()
     with pytest.raises(TypeError):
         h.simulate(options=options, reltol="1e-4")
     with pytest.raises(TypeError):

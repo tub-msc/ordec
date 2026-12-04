@@ -990,10 +990,12 @@ def test_imports_follow_runtime_rules(tmp_path):
     (tmp_path / "foo.ord").write_text("cell Hidden:\n    pass\n")
     (tmp_path / "helper.py").write_text("class Helper:\n    pass\n")
     (tmp_path / "lib.py").write_text("class Lib:\n    pass\n")
-    source = (
-        "from foo import Shadow\nfrom helper import Helper\nfrom .lib import Lib\n"
-        "from . import lib\n"
-    )
+    source = dedent("""\
+        from foo import Shadow
+        from helper import Helper
+        from .lib import Lib
+        from . import lib
+        """)
     top_path = tmp_path / "top.ord"
     top_path.write_text(source)
 

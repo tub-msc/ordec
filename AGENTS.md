@@ -161,6 +161,7 @@ When generating or modifying code:
 - Moreover, consider and prioritize test runtime.
 - Web tests are slow, so don't add narrow regression tests!
 - When creating new tests, avoid overly long test names.
+- Write multi-line strings in tests (ORD/Python sources, netlists, expected output) as an indented `textwrap.dedent("""\ ... """)` block, not as one quoted literal per line (`"line 1\n" "line 2\n"`).
 
 ## Review and Security
 

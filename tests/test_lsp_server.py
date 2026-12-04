@@ -724,11 +724,11 @@ def test_lsp_applies_incremental_did_change(tmp_path):
 
 
 def test_lsp_hover_markdown_and_completion_documentation(tmp_path):
-    (tmp_path / "helpers.py").write_text(
-        'def scale(value, factor=2):\n'
-        '    """Scale a value by a factor."""\n'
-        '    return value * factor\n'
-    )
+    (tmp_path / "helpers.py").write_text(dedent('''\
+        def scale(value, factor=2):
+            """Scale a value by a factor."""
+            return value * factor
+        '''))
     source = dedent("""\
         from helpers import scale
 
