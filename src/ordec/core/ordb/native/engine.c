@@ -14,10 +14,12 @@ void
 state_init(State *st)
 {
     memset(st, 0, sizeof(State));
-    kmap_init(&st->dir, 2, 0);
+    kmap_init(&st->dir, DIR_NSLOT, 0);
     st->nid_stop = (int64_t)1 << 32;
 }
 
+// Makes dst a snapshot of src: both share all storage, dst takes its own
+// references.
 int
 state_copy(State *dst, const State *src)
 {
@@ -59,6 +61,7 @@ idxs_release(Idx *idxs, int nidx)
     PyMem_Free(idxs);
 }
 
+// Drops the references of st and leaves it empty.
 void
 state_release(State *st)
 {
@@ -97,7 +100,7 @@ st_add_tab(State *st, NType *nt)
     Tab *t = &tabs[st->ntab];
     memset(t, 0, sizeof(Tab));
     t->nt = (NType *)Py_NewRef((PyObject *)nt);
-    kmap_init(&t->rows, nt->rec, nt->objmask);
+    kmap_init(&t->rows, nt->nslot, nt->objmask);
     t->live = 0;
     return st->ntab++;
 }
@@ -168,7 +171,7 @@ dir_w(Sg *sg, int64_t nid)
 static int
 dir_tidy(Sg *sg, int64_t nid, const slot_t *d)
 {
-    if (d[0] || d[1])
+    if (d[DIR_LOC_SLOT] || d[DIR_REFS_SLOT])
         return 0;
     return kmap_remove(&sg->st.dir, nid, sg->txn->tok);
 }
@@ -184,9 +187,9 @@ row_w(Sg *sg, int ti, int64_t nid)
 // -- boxed values ------------------------------------------------------------
 
 static PyObject *
-boxed_key(int64_t nid, int ai)
+boxed_key(int64_t nid, int i)
 {
-    return PyLong_FromLongLong(nid * 256 + ai);
+    return PyLong_FromLongLong(nid * 256 + i);
 }
 
 static int
@@ -208,11 +211,11 @@ boxed_writable(Sg *sg)
 }
 
 static int
-boxed_set(Sg *sg, int64_t nid, int ai, PyObject *v)
+boxed_set(Sg *sg, int64_t nid, int i, PyObject *v)
 {
     if (boxed_writable(sg) < 0)
         return -1;
-    PyObject *k = boxed_key(nid, ai);
+    PyObject *k = boxed_key(nid, i);
     if (!k)
         return -1;
     int r = PyDict_SetItem(sg->st.boxed, k, v);
@@ -221,9 +224,9 @@ boxed_set(Sg *sg, int64_t nid, int ai, PyObject *v)
 }
 
 PyObject *
-boxed_get(const State *st, int64_t nid, int ai)
+boxed_get(const State *st, int64_t nid, int i)
 {
-    PyObject *k = boxed_key(nid, ai);
+    PyObject *k = boxed_key(nid, i);
     if (!k)
         return NULL;
     PyObject *v = st->boxed ? PyDict_GetItemWithError(st->boxed, k) : NULL;
@@ -263,7 +266,7 @@ rec_make(Rec *r, const NType *nt, PyObject *node, int64_t nid)
 {
     r->nt = nt;
     r->nid = nid;
-    memset(r->s, 0, sizeof(slot_t) * nt->rec);
+    memset(r->s, 0, sizeof(slot_t) * nt->nslot);
     memset(r->box, 0, sizeof(PyObject *) * nt->nattr);
     r->s[0] = nid;
     for (int i = 0; i < nt->nattr; i++) {
@@ -306,8 +309,8 @@ static int
 rec_store(Sg *sg, const Rec *r, slot_t *p)
 {
     const NType *nt = r->nt;
-    memcpy(p, r->s, sizeof(slot_t) * nt->rec);
-    recs_incref(p, nt->objmask, nt->rec, 1);
+    memcpy(p, r->s, sizeof(slot_t) * nt->nslot);
+    recs_incref(p, nt->objmask, nt->nslot, 1);
     for (int i = 0; i < nt->nattr; i++)
         if (r->box[i] && boxed_set(sg, r->nid, i, r->box[i]) < 0)
             return -1;
@@ -400,11 +403,12 @@ attr_value(const State *st, const NType *nt, int i, const slot_t *p,
     return slots_value(ai, s, boxed);
 }
 
+// Releases the references of a record copy (rec_make, rec_take).
 void
 rec_drop(Rec *r)
 {
     const NType *nt = r->nt;
-    recs_clear(r->s, nt->objmask, nt->rec, 1);
+    recs_clear(r->s, nt->objmask, nt->nslot, 1);
     for (int i = 0; i < nt->nattr; i++)
         Py_CLEAR(r->box[i]);
 }
@@ -416,8 +420,8 @@ rec_take(Rec *r, const State *st, const NType *nt, const slot_t *p,
 {
     r->nt = nt;
     r->nid = nid;
-    memcpy(r->s, p, sizeof(slot_t) * nt->rec);
-    recs_incref(r->s, nt->objmask, nt->rec, 1);
+    memcpy(r->s, p, sizeof(slot_t) * nt->nslot);
+    recs_incref(r->s, nt->objmask, nt->nslot, 1);
     memset(r->box, 0, sizeof(PyObject *) * nt->nattr);
     for (int i = 0; i < nt->nattr; i++) {
         const AttrInfo *ai = &nt->attrs[i];
@@ -460,6 +464,7 @@ rec_load(const Rec *r)
     return tuple_finish(tc, t);
 }
 
+// The NodeTuple of the stored record p (new reference).
 PyObject *
 row_load(const State *st, const NType *nt, const slot_t *p, int64_t nid)
 {
@@ -522,6 +527,8 @@ pyval_hash(PyObject *v, uint64_t *out)
     return 0;
 }
 
+// Hash of attribute i of a record. Returns 1 if the value is None (out
+// unchanged), 0 otherwise, -1 on error.
 int
 rec_slot_hash(const Rec *r, int i, uint64_t *out)
 {
@@ -579,7 +586,7 @@ rec_hs(const Rec *r, const IdxUse *u, uint64_t *h, int64_t *s)
         if (ok != 0)
             return ok < 0 ? -1 : 0;
     } else {
-        uint64_t acc = 0x27D4EB2F165667C5ull;
+        uint64_t acc = H_COMBINED;
         for (int k = 0; k < u->nkey; k++) {
             uint64_t hc = H_NONE;
             if (rec_slot_hash(r, u->key[k], &hc) < 0)
@@ -622,7 +629,7 @@ key_hash(PyObject *key, int combined, uint64_t *h)
     }
     if (!PyTuple_Check(key))
         return 0;
-    uint64_t acc = 0x27D4EB2F165667C5ull;
+    uint64_t acc = H_COMBINED;
     for (Py_ssize_t k = 0; k < PyTuple_Size(key); k++) {
         uint64_t hc;
         if (pyval_hash(PyTuple_GetItem(key, k), &hc) < 0)
@@ -684,6 +691,13 @@ rec_eq(const Rec *ra, int ia, const Rec *rb, int ib)
 // Node operations
 // ---------------------------------------------------------------------------
 
+// The op_* functions run within a transaction and between sg_write_begin
+// and sg_write_end. They return 0, or -1 with an exception set. A failed
+// operation may have written part of its changes, so the caller must not
+// commit them: op_failed marks an open transaction failed (aborted at
+// exit), a transaction of the statement's own is aborted right away (see
+// updater.c).
+
 static int
 chk_add(Txn *tx, int64_t nid)
 {
@@ -741,18 +755,18 @@ refs_adjust(Sg *sg, const NType *nt, const slot_t *p, int delta)
         const AttrInfo *ai = &nt->attrs[i];
         if (ai->ref_kind != REF_LOCAL)
             continue;
-        slot_t v = p[ai->slot];
+        slot_t ref = p[ai->slot];
         // None, boxed or out of range (no node can be there): the commit
         // check reports it.
-        if (v < 0 || v >= sg->st.nid_stop)
+        if (ref < 0 || ref >= sg->st.nid_stop)
             continue;
-        if (delta < 0 && !st_dir(&sg->st, v))
+        if (delta < 0 && !st_dir(&sg->st, ref))
             continue;
-        slot_t *d = dir_w(sg, v);
+        slot_t *d = dir_w(sg, ref);
         if (!d)
             return -1;
-        d[1] += delta;
-        if (delta < 0 && dir_tidy(sg, v, d) < 0)
+        d[DIR_REFS_SLOT] += delta;
+        if (delta < 0 && dir_tidy(sg, ref, d) < 0)
             return -1;
     }
     return 0;
@@ -762,11 +776,11 @@ refs_adjust(Sg *sg, const NType *nt, const slot_t *p, int delta)
 // sortkey functions may run Python code: callers compute keys before
 // their first write.
 static int
-rec_keys(const Rec *r, IdxKey *k)
+rec_keys(const Rec *r, IdxKey *keys)
 {
     for (int i = 0; i < r->nt->nuse; i++) {
-        k[i].on = rec_hs(r, &r->nt->uses[i], &k[i].h, &k[i].s);
-        if (k[i].on < 0)
+        keys[i].on = rec_hs(r, &r->nt->uses[i], &keys[i].h, &keys[i].s);
+        if (keys[i].on < 0)
             return -1;
     }
     return 0;
@@ -775,35 +789,37 @@ rec_keys(const Rec *r, IdxKey *k)
 // The index keys of the stored record p of node nid.
 static int
 row_keys(const State *st, const NType *nt, const slot_t *p, int64_t nid,
-    IdxKey *k)
+    IdxKey *keys)
 {
     if (!nt->nuse)
         return 0;
     Rec rec;
     if (rec_take(&rec, st, nt, p, nid) < 0)
         return -1;
-    int r = rec_keys(&rec, k);
+    int r = rec_keys(&rec, keys);
     rec_drop(&rec);
     return r;
 }
 
-// Replaces the index entries of node nid with the keys o by those with the
-// keys n (either may be NULL: no entries).
+// Replaces the index entries of node nid with the keys old_keys by those
+// with the keys new_keys (either may be NULL: no entries).
 static int
-index_change(Sg *sg, const NType *nt, const IdxKey *o, const IdxKey *n,
-    int64_t nid)
+index_change(Sg *sg, const NType *nt, const IdxKey *old_keys,
+    const IdxKey *new_keys, int64_t nid)
 {
     for (int i = 0; i < nt->nuse; i++) {
-        int on_o = o && o[i].on, on_n = n && n[i].on;
-        if (on_o && on_n && o[i].h == n[i].h && o[i].s == n[i].s)
+        int on_old = old_keys && old_keys[i].on;
+        int on_new = new_keys && new_keys[i].on;
+        if (on_old && on_new && old_keys[i].h == new_keys[i].h
+                && old_keys[i].s == new_keys[i].s)
             continue;
-        if (on_o) {
-            Ent e = {o[i].h, o[i].s, nid};
+        if (on_old) {
+            Ent e = {old_keys[i].h, old_keys[i].s, nid};
             if (idx_remove(sg, &nt->uses[i], &e) < 0)
                 return -1;
         }
-        if (on_n) {
-            Ent e = {n[i].h, n[i].s, nid};
+        if (on_new) {
+            Ent e = {new_keys[i].h, new_keys[i].s, nid};
             if (idx_insert(sg, &nt->uses[i], &e) < 0)
                 return -1;
         }
@@ -827,7 +843,7 @@ node_place(Sg *sg, NType *nt, int64_t nid)
     slot_t *p = kmap_insert(&st->tabs[ti].rows, nid, sg->txn->tok);
     if (!p)
         return NULL;
-    d[0] = DIR_LOC(ti);
+    d[DIR_LOC_SLOT] = DIR_LOC(ti);
     p[0] = nid;
     st->tabs[ti].live++;
     st->nlive++;
@@ -847,14 +863,14 @@ op_add(Sg *sg, int64_t nid, PyObject *node)
         return -1;
     }
     Rec rec;
-    IdxKey k[MAXUSE];
+    IdxKey keys[MAXUSE];
     if (rec_make(&rec, nt, node, nid) < 0)
         return -1;
     int ret = -1;
-    if (rec_keys(&rec, k) == 0) {
+    if (rec_keys(&rec, keys) == 0) {
         slot_t *p = node_place(sg, nt, nid);
         if (p && rec_store(sg, &rec, p) == 0 && refs_adjust(sg, nt, p, 1) == 0
-                && index_change(sg, nt, NULL, k, nid) == 0
+                && index_change(sg, nt, NULL, keys, nid) == 0
                 && chk_add(tx, nid) == 0) {
             txn_seen_nid(tx, nid);
             ret = 0;
@@ -864,14 +880,14 @@ op_add(Sg *sg, int64_t nid, PyObject *node)
     return ret;
 }
 
-// Removes a node with the index keys k (computed beforehand), without the
+// Removes a node, given its index keys (computed beforehand), without the
 // root guard and without recording the removal.
 static int
-node_drop(Sg *sg, int64_t nid, int ti, const IdxKey *k)
+node_drop(Sg *sg, int64_t nid, int ti, const IdxKey *keys)
 {
     State *st = &sg->st;
     NType *nt = st->tabs[ti].nt;
-    if (index_change(sg, nt, k, NULL, nid) < 0)
+    if (index_change(sg, nt, keys, NULL, nid) < 0)
         return -1;
     const slot_t *p = kmap_get(&st->tabs[ti].rows, nid);
     if (refs_adjust(sg, nt, p, -1) < 0 || boxed_drop_row(sg, nt, p, nid) < 0)
@@ -882,7 +898,7 @@ node_drop(Sg *sg, int64_t nid, int ti, const IdxKey *k)
     slot_t *dw = dir_w(sg, nid);
     if (!dw)
         return -1;
-    dw[0] = 0;
+    dw[DIR_LOC_SLOT] = 0;
     if (dir_tidy(sg, nid, dw) < 0)
         return -1;
     st->tabs[ti].live--;
@@ -906,9 +922,9 @@ op_remove(Sg *sg, int64_t nid)
         Py_XDECREF(k);
         return -1;
     }
-    IdxKey k[MAXUSE];
-    if (row_keys(st, st->tabs[ti].nt, p, nid, k) < 0
-            || node_drop(sg, nid, ti, k) < 0)
+    IdxKey keys[MAXUSE];
+    if (row_keys(st, st->tabs[ti].nt, p, nid, keys) < 0
+            || node_drop(sg, nid, ti, keys) < 0)
         return -1;
     return rem_add(sg->txn, nid);
 }
@@ -939,22 +955,22 @@ op_update(Sg *sg, int64_t nid, PyObject *node)
         Py_XDECREF(nn);
         return -1;
     }
-    IdxKey ok[MAXUSE], nk[MAXUSE];
+    IdxKey old_keys[MAXUSE], new_keys[MAXUSE];
     Rec rec;
-    if (row_keys(st, nt, cp, nid, ok) < 0
+    if (row_keys(st, nt, cp, nid, old_keys) < 0
             || rec_make(&rec, nt, node, nid) < 0)
         return -1;
     int ret = -1;
-    if (rec_keys(&rec, nk) < 0)
+    if (rec_keys(&rec, new_keys) < 0)
         goto done;
     // Writes from here on.
     slot_t *p = row_w(sg, ti, nid);
     if (!p || refs_adjust(sg, nt, p, -1) < 0
             || boxed_drop_row(sg, nt, p, nid) < 0)
         goto done;
-    recs_clear(p, nt->objmask, nt->rec, 1);
+    recs_clear(p, nt->objmask, nt->nslot, 1);
     if (rec_store(sg, &rec, p) == 0 && refs_adjust(sg, nt, p, 1) == 0
-            && index_change(sg, nt, ok, nk, nid) == 0)
+            && index_change(sg, nt, old_keys, new_keys, nid) == 0)
         ret = chk_add(tx, nid);
 done:
     rec_drop(&rec);
@@ -1005,12 +1021,12 @@ op_insert_rows(Sg *sg, NType *nt, const int64_t *nids, Py_ssize_t n,
                 rec.s[ai->slot + k] = v;
             }
         }
-        IdxKey k[MAXUSE];
-        if (rec_keys(&rec, k) < 0)
+        IdxKey keys[MAXUSE];
+        if (rec_keys(&rec, keys) < 0)
             goto done;
         for (int i = 0; i < nuse; i++)
-            if (k[i].on)
-                ents[i][nents[i]++] = (Ent){k[i].h, k[i].s, nid};
+            if (keys[i].on)
+                ents[i][nents[i]++] = (Ent){keys[i].h, keys[i].s, nid};
     }
     // Writes from here on.
     for (Py_ssize_t r = 0; r < n; r++) {
@@ -1082,6 +1098,8 @@ tab_rows_sorted(const State *st, int ti, uint64_t *n_out)
 // Transactions
 // ---------------------------------------------------------------------------
 
+// Opens a transaction, nested in the open one if any. Returns NULL on
+// error.
 Txn *
 txn_begin(Sg *sg)
 {
@@ -1120,6 +1138,7 @@ txn_free(Txn *tx)
     PyMem_Free(tx);
 }
 
+// Closes the innermost transaction tx and restores the state at its begin.
 void
 txn_abort(Sg *sg, Txn *tx)
 {
@@ -1184,6 +1203,9 @@ refcheck(AttrInfo *ai, NType *target)
 
 #define EXT_ROOT (-2)
 #define EXT_SELF (-1)
+// Maximum number of root-resolved ExternalRef targets that txn_check caches
+// per commit.
+#define EXT_CACHE 8
 
 // The subgraph in the SubgraphRef of node nid that is one of the attributes
 // refs (borrowed from the storage), or NULL.
@@ -1227,14 +1249,14 @@ int
 txn_check(Sg *sg, Txn *tx, PyObject *sgu)
 {
     State *st = &sg->st;
-    int rti;
-    if (!st_row(st, 0, &rti))
+    int root_ti;
+    if (!st_row(st, 0, &root_ti))
         return call_check(CB_MISSING_ROOT, sgu, 0, NULL);
-    NType *root_nt = st->tabs[rti].nt;
+    NType *root_nt = st->tabs[root_ti].nt;
     // Subgraphs referenced through the root, resolved once per commit.
-    const AttrInfo *ext_attr[8];
-    Sg *ext_sg[8];
-    int next = 0;
+    const AttrInfo *ext_attr[EXT_CACHE];
+    Sg *ext_sg[EXT_CACHE];
+    int ncached = 0;
 
     for (size_t c = 0; c < tx->nchk; c++) {
         for (int64_t nid = tx->chk[2 * c]; nid < tx->chk[2 * c + 1]; nid++) {
@@ -1244,9 +1266,9 @@ txn_check(Sg *sg, Txn *tx, PyObject *sgu)
                 continue;
             NType *nt = st->tabs[ti].nt;
             if (nid != 0) {
-                PyObject *ok = PyDict_GetItemWithError(nt->permitted,
+                PyObject *known = PyDict_GetItemWithError(nt->permitted,
                     (PyObject *)root_nt);
-                if (!ok) {
+                if (!known) {
                     if (PyErr_Occurred()
                             || call_check(CB_PERMITTED, sgu, nid, NULL) < 0
                             || PyDict_SetItem(nt->permitted,
@@ -1274,21 +1296,21 @@ txn_check(Sg *sg, Txn *tx, PyObject *sgu)
                     Rec rec;
                     if (rec_take(&rec, st, nt, p, nid) < 0)
                         return -1;
-                    int v = unique_violated(st, &rec, u);
+                    int violated = unique_violated(st, &rec, u);
                     rec_drop(&rec);
-                    if (v < 0 || (v && call_check(CB_UNIQUE, sgu, nid,
-                            u->index) < 0))
+                    if (violated < 0 || (violated
+                            && call_check(CB_UNIQUE, sgu, nid, u->index) < 0))
                         return -1;
                     continue;
                 }
                 AttrInfo *ai = &nt->attrs[ci->i];
-                slot_t v = p[ai->slot];
-                if (v == SLOT_NONE)
+                slot_t ref = p[ai->slot];
+                if (ref == SLOT_NONE)
                     continue;
                 if (ci->kind == CHK_LOCAL) {
-                    int tti, ok = 0;
-                    if (v >= 0 && st_row(st, v, &tti)) {
-                        ok = refcheck(ai, st->tabs[tti].nt);
+                    int target_ti, ok = 0;
+                    if (ref >= 0 && st_row(st, ref, &target_ti)) {
+                        ok = refcheck(ai, st->tabs[target_ti].nt);
                         if (ok < 0)
                             return -1;
                     }
@@ -1298,38 +1320,38 @@ txn_check(Sg *sg, Txn *tx, PyObject *sgu)
                 }
                 // ExternalRef
                 int ok = 0;
-                if (ai->ext_refs && v >= 0) {
+                if (ai->ext_refs && ref >= 0) {
                     Sg *target = NULL;
                     if (ai->ext_start == EXT_ROOT) {
                         // Same root for all nodes: resolved once per commit.
                         int e;
-                        for (e = 0; e < next && ext_attr[e] != ai; e++)
+                        for (e = 0; e < ncached && ext_attr[e] != ai; e++)
                             ;
-                        if (e < next) {
+                        if (e < ncached) {
                             target = ext_sg[e];
                         } else {
                             target = ext_target(st, nt, ai, p, nid);
-                            if (target && next < 8) {
-                                ext_attr[next] = ai;
-                                ext_sg[next++] = target;
+                            if (target && ncached < EXT_CACHE) {
+                                ext_attr[ncached] = ai;
+                                ext_sg[ncached++] = target;
                             }
                         }
                     } else {
                         target = ext_target(st, nt, ai, p, nid);
                     }
-                    int tti;
-                    if (target && st_row(&target->st, v, &tti)) {
-                        ok = refcheck(ai, target->st.tabs[tti].nt);
+                    int target_ti;
+                    if (target && st_row(&target->st, ref, &target_ti)) {
+                        ok = refcheck(ai, target->st.tabs[target_ti].nt);
                         if (ok < 0)
                             return -1;
                     }
-                } else if (ai->subfn && v >= 0) {
+                } else if (ai->subfn && ref >= 0) {
                     Sg *target = call_subfn(ai->subfn, sg, nid);
                     if (!target && PyErr_Occurred())
                         return -1;
-                    int tti;
-                    if (target && st_row(&target->st, v, &tti))
-                        ok = refcheck(ai, target->st.tabs[tti].nt);
+                    int target_ti;
+                    if (target && st_row(&target->st, ref, &target_ti))
+                        ok = refcheck(ai, target->st.tabs[target_ti].nt);
                     Py_XDECREF((PyObject *)target);
                     if (ok < 0)
                         return -1;
@@ -1343,7 +1365,7 @@ txn_check(Sg *sg, Txn *tx, PyObject *sgu)
         int64_t nid = tx->rem[i];
         int ti;
         const slot_t *d = st_dir(st, nid);
-        if (d && d[1] > 0 && !st_row(st, nid, &ti)) {
+        if (d && d[DIR_REFS_SLOT] > 0 && !st_row(st, nid, &ti)) {
             if (call_check(CB_DANGLING, sgu, nid, NULL) < 0)
                 return -1;
         }
@@ -1351,6 +1373,8 @@ txn_check(Sg *sg, Txn *tx, PyObject *sgu)
     return 0;
 }
 
+// Closes the innermost transaction tx and keeps its changes (txn_check has
+// passed). A nested transaction passes its nid counters to the parent.
 int
 txn_commit(Sg *sg, Txn *tx)
 {

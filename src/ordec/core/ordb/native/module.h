@@ -24,6 +24,20 @@
 // base.py owns the schema, the public classes and all error messages. On
 // any failed constraint check, the core calls back into base.py, which
 // repeats the check in Python and raises the exact exception.
+//
+// Names used throughout:
+// - sg: subgraph (Sg), st: its State, tx: transaction (Txn), sgu: the
+//   SubgraphUpdater passed to the check callback,
+// - nt: node type (NType), ai: attribute (AttrInfo *), i: attribute
+//   position, u: index use of a node type (IdxUse; the updater (Upd) in
+//   updater.c), ix: index of a state (Idx),
+// - ti: table index in st->tabs, p: record in storage (slot_t *), rec:
+//   record copy (Rec; r in the rec_* functions), s: slots of a record or
+//   attribute, nslot: slots per record,
+// - h, s: key hash and sort value of an index entry (Ent, IdxKey),
+// - tok: edit token, _w suffix: returns a writable (copied on write) record
+//   or node,
+// - mut, frz: mutable and frozen variants of a cursor class.
 
 #ifndef ORDB_MODULE_H
 #define ORDB_MODULE_H
@@ -81,13 +95,18 @@
 #define CB_DANGLING 5
 #define CB_MISSING_ROOT 6
 
-#define MAXKEY 4
+#define MAXKEY 4 // key attributes of one index
 #define MAXUSE 32 // indices per node type
 #define MAXWIDTH 8 // slots of one attribute
-#define H_NONE 0x9E3779B97F4A7C15ull
+#define MAXSLOT 64 // slots per record (objmask bits), bounds attributes too
+#define H_NONE 0x9E3779B97F4A7C15ull // hash of None (index keys, content)
+#define H_COMBINED 0x27D4EB2F165667C5ull // start of combined key hashes
 
-// Directory record of a nid: [table + 1 (0: no node), inbound LocalRefs];
-// a record with neither a node nor references is removed.
+// Directory record of a nid (DIR_*_SLOT); a record with neither a node nor
+// references is removed.
+#define DIR_LOC_SLOT 0 // table + 1 (0: no node), see DIR_TAB and DIR_LOC
+#define DIR_REFS_SLOT 1 // number of LocalRefs pointing at the nid
+#define DIR_NSLOT 2
 #define DIR_TAB(loc) ((int)(loc) - 1)
 #define DIR_LOC(ti) ((slot_t)(ti) + 1)
 
@@ -128,21 +147,30 @@ typedef struct {
     int ext_start;
     PyObject *ftype; // F_PLAIN: values must be instances of ftype
     PyObject *fdefault; // F_PLAIN: value used for None
-    int kind, width, slot; // slot: first slot in the record (>= 1)
-    int optional, read_mode, ref_kind, fmode;
+    int kind; // K_*
+    int width; // slots of the value (1 unless K_IVEC)
+    int slot; // first slot in the record (>= 1)
+    int optional; // None is allowed
+    int read_mode; // READ_*
+    int ref_kind; // REF_*
+    int fmode; // F_*
 } AttrInfo;
 
+// An index as used by one node type.
 typedef struct {
     PyObject *index;
     int nkey;
     int key[MAXKEY]; // attribute positions
     int sort; // attribute position of the sort value or -1
     PyObject *sortfn; // sortkey function (called with the NodeTuple) or NULL
-    int unique, combined;
+    int unique;
+    int combined; // CombinedIndex: keys are tuples of all key attributes
 } IdxUse;
 
+// A check run at commit for each new or changed node.
 typedef struct {
-    int kind, i;
+    int kind; // CHK_*
+    int i; // CHK_UNIQUE: position in uses, otherwise attribute position
 } CheckItem;
 
 typedef struct {
@@ -151,9 +179,10 @@ typedef struct {
     PyObject *cursor_type; // X
     PyObject *cur_mut, *cur_frz; // X.Mutable, X.Frozen
     PyObject *permitted; // dict: root NType -> True
-    int nattr, rec, nuse, ncheck;
+    int nslot; // slots per record: the nid and the attribute slots
     int ref_attr; // position of the attribute named 'ref' or -1
-    uint64_t objmask;
+    uint64_t objmask; // bit b: slot b holds an object reference (K_OBJ)
+    int nattr, nuse, ncheck; // lengths of attrs, uses, checks
     AttrInfo *attrs;
     IdxUse *uses;
     CheckItem *checks;
@@ -162,7 +191,7 @@ typedef struct {
 typedef struct {
     NType *nt;
     KMap rows;
-    uint64_t live;
+    uint64_t live; // number of rows
 } Tab;
 
 typedef struct {
@@ -180,28 +209,29 @@ typedef struct {
 } IdxKey;
 
 typedef struct {
-    KMap dir; // records [table + 1, refs]
+    KMap dir; // directory records (DIR_*_SLOT)
     Tab *tabs;
     int ntab;
     Idx *idxs;
     int nidx;
     PyObject *boxed; // dict {nid * 256 + attr position: value} or NULL
-    uint64_t nlive;
-    int64_t nid_start, nid_stop; // nid_alloc
+    uint64_t nlive; // number of live nodes
+    int64_t nid_start, nid_stop; // nid_alloc: [start, stop) for new nids
 } State;
 
 typedef struct Txn {
     struct Txn *parent;
     State saved; // state at begin
-    uint64_t tok;
+    uint64_t tok; // edit token: storage nodes with this owner are writable
     uint64_t writes; // record writes so far (tells whether a statement wrote)
     char failed; // a statement failed after writing: abort at exit
     char abandoned; // its updater was deallocated without __exit__
     int64_t *chk; // [start, end) nid ranges to check at commit
-    size_t nchk, capchk;
+    size_t nchk, capchk; // ranges used and allocated
     int64_t *rem; // removed nids
     size_t nrem, caprem;
-    int64_t nid_gen, nid_max;
+    int64_t nid_gen; // next nid to generate (nid_generate, add)
+    int64_t nid_max; // largest nid added so far
 } Txn;
 
 typedef struct Sg {
@@ -212,7 +242,7 @@ typedef struct Sg {
     PyObject *wire_hash; // memo slot used by base.py
     PyObject *arrays_memo; // memo slot used by arrays.py (frozen only)
     PyObject *weakreflist;
-    Py_hash_t hash;
+    Py_hash_t hash; // cached content hash (frozen only), if hash_valid
     unsigned long owner; // thread with open transactions
     char hash_valid, frozen;
     char writing; // a write operation of the core is in progress
@@ -223,7 +253,8 @@ typedef struct {
     PyObject_HEAD
     Sg *sg;
     Txn *tx;
-    char commit, valid;
+    char commit; // commit at exit (Python attribute); otherwise abort
+    char valid; // entered, not exited; tx may be gone (see upd_live)
     char joined; // statement handle on an open transaction (not its owner)
     uint64_t writes; // joined: tx->writes at enter
     uint64_t tok; // tok of tx: tx is freed if an enclosing updater is abandoned
@@ -236,8 +267,8 @@ typedef struct {
 typedef struct {
     const NType *nt;
     int64_t nid;
-    slot_t s[64];
-    PyObject *box[64]; // per attribute: boxed value or NULL
+    slot_t s[MAXSLOT];
+    PyObject *box[MAXSLOT]; // per attribute: boxed value or NULL
 } Rec;
 
 #define NPATH_NONE (-1)
@@ -292,9 +323,9 @@ static inline const slot_t *
 st_row(const State *st, int64_t nid, int *ti)
 {
     const slot_t *d = st_dir(st, nid);
-    if (!d || d[0] <= 0)
+    if (!d || d[DIR_LOC_SLOT] <= 0)
         return NULL;
-    *ti = DIR_TAB(d[0]);
+    *ti = DIR_TAB(d[DIR_LOC_SLOT]);
     return kmap_get(&st->tabs[*ti].rows, nid);
 }
 
@@ -381,7 +412,7 @@ void state_release(State *st);
 int sg_write_begin(Sg *sg);
 PyObject *tuple_start(PyTypeObject *cls, Py_ssize_t n);
 PyObject *tuple_finish(PyTypeObject *cls, PyObject *t);
-PyObject *boxed_get(const State *st, int64_t nid, int ai);
+PyObject *boxed_get(const State *st, int64_t nid, int i);
 PyObject *attr_value(const State *st, const NType *nt, int i, const slot_t *p,
     int64_t nid);
 void rec_drop(Rec *r);

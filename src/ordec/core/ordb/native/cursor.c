@@ -137,6 +137,8 @@ node_get_npath_nid(NodeObj *c, void *closure)
     return PyLong_FromLongLong(c->npath);
 }
 
+// Parses an optional nid argument: none for None, otherwise a
+// non-negative int. Returns 0, or -1 on error.
 int
 opt_nid(PyObject *o, int64_t none, int64_t *out)
 {

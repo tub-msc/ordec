@@ -58,11 +58,11 @@ ctz64(uint64_t m)
 
 // Releases the object references of n records and zeroes those slots.
 static inline void
-recs_clear(slot_t *p, uint64_t objmask, uint32_t rec, uint64_t n)
+recs_clear(slot_t *p, uint64_t objmask, uint32_t nslot, uint64_t n)
 {
     if (!objmask)
         return;
-    for (uint64_t r = 0; r < n; r++, p += rec) {
+    for (uint64_t r = 0; r < n; r++, p += nslot) {
         for (uint64_t m = objmask; m; m &= m - 1) {
             int b = ctz64(m);
             PyObject *o = (PyObject *)p[b];
@@ -73,20 +73,20 @@ recs_clear(slot_t *p, uint64_t objmask, uint32_t rec, uint64_t n)
 }
 
 static inline void
-recs_incref(const slot_t *p, uint64_t objmask, uint32_t rec, uint64_t n)
+recs_incref(const slot_t *p, uint64_t objmask, uint32_t nslot, uint64_t n)
 {
     if (!objmask)
         return;
-    for (uint64_t r = 0; r < n; r++, p += rec)
+    for (uint64_t r = 0; r < n; r++, p += nslot)
         for (uint64_t m = objmask; m; m &= m - 1)
             Py_XINCREF((PyObject *)p[ctz64(m)]);
 }
 
 static inline int
-recs_traverse(const slot_t *p, uint64_t objmask, uint32_t rec, uint64_t n,
+recs_traverse(const slot_t *p, uint64_t objmask, uint32_t nslot, uint64_t n,
     visitproc visit, void *arg)
 {
-    for (uint64_t r = 0; r < n; r++, p += rec)
+    for (uint64_t r = 0; r < n; r++, p += nslot)
         for (uint64_t m = objmask; m; m &= m - 1)
             Py_VISIT((PyObject *)p[ctz64(m)]);
     return 0;
@@ -98,12 +98,12 @@ recs_traverse(const slot_t *p, uint64_t objmask, uint32_t rec, uint64_t n,
 #define KF_BITS 6 // children per inner node: 64
 
 typedef struct {
-    PyObject_VAR_HEAD // ob_size: slots allocated (cap * rec)
+    PyObject_VAR_HEAD // ob_size: slots allocated (cap * nslot)
     uint64_t owner;
     uint64_t hsum; // sum of the row hashes, if hvalid (see sg_content_hash)
     uint8_t hvalid;
     uint64_t objmask;
-    uint32_t rec;
+    uint32_t nslot;
     uint32_t mask; // bit b: nid base + b is present
     uint32_t cap; // rows allocated
     slot_t data[1]; // the present rows, packed in nid order
@@ -125,16 +125,16 @@ typedef struct {
 typedef struct {
     PyObject *root; // Leaf (levels 0) or Inner; NULL when empty
     uint64_t objmask;
-    uint32_t rec;
+    uint32_t nslot;
     uint8_t levels; // inner levels above the leaves
 } KMap;
 
 static inline void
-kmap_init(KMap *m, uint32_t rec, uint64_t objmask)
+kmap_init(KMap *m, uint32_t nslot, uint64_t objmask)
 {
     m->root = NULL;
     m->objmask = objmask;
-    m->rec = rec;
+    m->nslot = nslot;
     m->levels = 0;
 }
 
@@ -155,7 +155,7 @@ kmap_get(const KMap *m, int64_t nid)
     unsigned b = (uint64_t)nid & ((1u << KW_BITS) - 1);
     if (!(lf->mask >> b & 1))
         return NULL;
-    return lf->data + popcount32(lf->mask & ((1u << b) - 1)) * lf->rec;
+    return lf->data + popcount32(lf->mask & ((1u << b) - 1)) * lf->nslot;
 }
 
 // -- index trees -------------------------------------------------------------

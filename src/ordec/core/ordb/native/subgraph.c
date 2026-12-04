@@ -203,7 +203,7 @@ sg_nids(Sg *sg, PyObject *args)
         uint64_t n = 0;
         int64_t nid = -1;
         for (const slot_t *d; (d = kmap_next(&st->dir, nid, &nid));)
-            if (d[0] > 0)
+            if (d[DIR_LOC_SLOT] > 0)
                 nids[n++] = nid;
         return nid_list(nids, n);
     }
@@ -424,7 +424,7 @@ node_hsum(const State *st, const NType *nt, PyObject *n, int level,
         if (!lf->hvalid) {
             uint64_t acc = 0, h;
             for (uint32_t k = 0; k < popcount32(lf->mask); k++) {
-                if (row_hash(st, nt, lf->data + k * nt->rec, &h) < 0)
+                if (row_hash(st, nt, lf->data + k * nt->nslot, &h) < 0)
                     return -1;
                 acc += h;
             }
@@ -503,7 +503,7 @@ rows_equal(const State *sa, const State *sb, NType *nt, const slot_t *p,
     const slot_t *q)
 {
     if (!nt->objmask && !sa->boxed && !sb->boxed)
-        return memcmp(p, q, sizeof(slot_t) * nt->rec) == 0;
+        return memcmp(p, q, sizeof(slot_t) * nt->nslot) == 0;
     Rec ra, rb;
     if (rec_take(&ra, sa, nt, p, p[0]) < 0)
         return -1;
@@ -630,7 +630,7 @@ sg_arrays(Sg *sg, PyObject *args)
     uint64_t n = ti >= 0 ? st->tabs[ti].live : 0;
     const slot_t **rows = NULL;
     PyObject *cols = NULL, *ret = NULL;
-    int64_t *colp[64];
+    int64_t *colp[MAXSLOT];
     PyObject *nids = PyBytes_FromStringAndSize(NULL, n * 8);
     if (!nids || !(cols = PyList_New(nt->nattr)))
         goto done;

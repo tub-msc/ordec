@@ -44,7 +44,7 @@ leaf_dealloc(Leaf *n)
 {
     if (n->objmask)
         PyObject_GC_UnTrack(n);
-    recs_clear(n->data, n->objmask, n->rec, leaf_n(n));
+    recs_clear(n->data, n->objmask, n->nslot, leaf_n(n));
     obj_free(n);
 }
 
@@ -52,14 +52,14 @@ static int
 leaf_traverse(Leaf *n, visitproc visit, void *arg)
 {
     Py_VISIT(Py_TYPE((PyObject *)n));
-    return recs_traverse(n->data, n->objmask, n->rec, leaf_n(n), visit,
+    return recs_traverse(n->data, n->objmask, n->nslot, leaf_n(n), visit,
         arg);
 }
 
 static int
 leaf_clear(Leaf *n)
 {
-    recs_clear(n->data, n->objmask, n->rec, leaf_n(n));
+    recs_clear(n->data, n->objmask, n->nslot, leaf_n(n));
     return 0;
 }
 
@@ -104,18 +104,18 @@ cap_for(uint32_t n)
 static Leaf *
 leaf_new(const KMap *m, uint32_t cap, uint64_t tok)
 {
-    Py_ssize_t nslots = (Py_ssize_t)cap * m->rec;
-    Leaf *n = m->objmask ? PyObject_GC_NewVar(Leaf, LeafGC_Type, nslots)
-        : PyObject_NewVar(Leaf, Leaf_Type, nslots);
+    Py_ssize_t nalloc = (Py_ssize_t)cap * m->nslot;
+    Leaf *n = m->objmask ? PyObject_GC_NewVar(Leaf, LeafGC_Type, nalloc)
+        : PyObject_NewVar(Leaf, Leaf_Type, nalloc);
     if (!n)
         return NULL;
     n->owner = tok;
     n->hvalid = 0;
     n->objmask = m->objmask;
-    n->rec = m->rec;
+    n->nslot = m->nslot;
     n->mask = 0;
     n->cap = cap;
-    memset(n->data, 0, sizeof(slot_t) * nslots);
+    memset(n->data, 0, sizeof(slot_t) * nalloc);
     if (m->objmask)
         PyObject_GC_Track(n);
     return n;
@@ -149,12 +149,12 @@ leaf_writable(const KMap *m, PyObject **pp, uint32_t need, uint64_t tok)
     Leaf *c = leaf_new(m, cap_for(need > cnt ? need : cnt), tok);
     if (!c)
         return NULL;
-    memcpy(c->data, n->data, sizeof(slot_t) * cnt * m->rec);
+    memcpy(c->data, n->data, sizeof(slot_t) * cnt * m->nslot);
     c->mask = n->mask;
     if (n->owner == tok)
         n->mask = 0; // grown: the references move to the copy
     else
-        recs_incref(c->data, m->objmask, m->rec, cnt);
+        recs_incref(c->data, m->objmask, m->nslot, cnt);
     *pp = (PyObject *)c;
     Py_DECREF(n);
     return c;
@@ -253,9 +253,9 @@ kmap_insert(KMap *m, int64_t nid, uint64_t tok)
         return NULL;
     }
     uint32_t cnt = leaf_n(lf), r = popcount32(lf->mask & ((1u << b) - 1));
-    slot_t *p = lf->data + r * m->rec;
-    memmove(p + m->rec, p, sizeof(slot_t) * m->rec * (cnt - r));
-    memset(p, 0, sizeof(slot_t) * m->rec);
+    slot_t *p = lf->data + r * m->nslot;
+    memmove(p + m->nslot, p, sizeof(slot_t) * m->nslot * (cnt - r));
+    memset(p, 0, sizeof(slot_t) * m->nslot);
     lf->mask |= 1u << b;
     return p;
 }
@@ -272,10 +272,11 @@ kmap_at_w(KMap *m, int64_t nid, uint64_t tok)
     if (!lf)
         return NULL;
     unsigned b = (uint64_t)nid & (KW - 1);
-    return lf->data + popcount32(lf->mask & ((1u << b) - 1)) * m->rec;
+    return lf->data + popcount32(lf->mask & ((1u << b) - 1)) * m->nslot;
 }
 
-// Removes nid below *pp; returns 1 if the node became empty.
+// Removes nid below *pp. Returns 1 if the node became empty, 0 if not, -1
+// on error.
 static int
 km_remove(const KMap *m, PyObject **pp, int level, int64_t nid, uint64_t tok)
 {
@@ -285,10 +286,10 @@ km_remove(const KMap *m, PyObject **pp, int level, int64_t nid, uint64_t tok)
             return -1;
         unsigned b = (uint64_t)nid & (KW - 1);
         uint32_t cnt = leaf_n(lf), r = popcount32(lf->mask & ((1u << b) - 1));
-        slot_t *p = lf->data + r * m->rec;
-        recs_clear(p, m->objmask, m->rec, 1);
-        memmove(p, p + m->rec, sizeof(slot_t) * m->rec * (cnt - r - 1));
-        memset(lf->data + (cnt - 1) * m->rec, 0, sizeof(slot_t) * m->rec);
+        slot_t *p = lf->data + r * m->nslot;
+        recs_clear(p, m->objmask, m->nslot, 1);
+        memmove(p, p + m->nslot, sizeof(slot_t) * m->nslot * (cnt - r - 1));
+        memset(lf->data + (cnt - 1) * m->nslot, 0, sizeof(slot_t) * m->nslot);
         lf->mask &= ~(1u << b);
         return lf->mask == 0;
     }
@@ -304,6 +305,7 @@ km_remove(const KMap *m, PyObject **pp, int level, int64_t nid, uint64_t tok)
     return in->mask == 0;
 }
 
+// Removes the present nid. Returns 0, or -1 on error.
 int
 kmap_remove(KMap *m, int64_t nid, uint64_t tok)
 {
@@ -347,7 +349,7 @@ km_next(PyObject *n, int level, int64_t base, int64_t after, int64_t *out)
         unsigned b = ctz64(mask);
         *out = base + b;
         return lf->data + popcount32(lf->mask & ((1u << b) - 1))
-            * lf->rec;
+            * lf->nslot;
     }
     const Inner *in = (const Inner *)n;
     unsigned shift = kmap_shift(level);
@@ -370,20 +372,20 @@ km_next(PyObject *n, int level, int64_t base, int64_t after, int64_t *out)
 }
 
 static int
-km_walk(PyObject *n, int level, uint32_t rec,
+km_walk(PyObject *n, int level, uint32_t nslot,
     int (*fn)(const slot_t *, void *), void *arg)
 {
     if (level == 0) {
         const Leaf *lf = (const Leaf *)n;
         uint32_t cnt = leaf_n(lf);
         for (uint32_t k = 0; k < cnt; k++)
-            if (fn(lf->data + k * rec, arg))
+            if (fn(lf->data + k * nslot, arg))
                 return 1;
         return 0;
     }
     const Inner *in = (const Inner *)n;
     for (uint64_t mask = in->mask; mask; mask &= mask - 1)
-        if (km_walk(in->kids[ctz64(mask)], level - 1, rec, fn, arg))
+        if (km_walk(in->kids[ctz64(mask)], level - 1, nslot, fn, arg))
             return 1;
     return 0;
 }
@@ -394,18 +396,18 @@ km_walk(PyObject *n, int level, uint32_t rec,
 int
 kmap_walk(const KMap *m, int (*fn)(const slot_t *, void *), void *arg)
 {
-    return m->root ? km_walk(m->root, m->levels, m->rec, fn, arg) : 0;
+    return m->root ? km_walk(m->root, m->levels, m->nslot, fn, arg) : 0;
 }
 
 static int
-km_equal(PyObject *a, PyObject *b, int level, uint32_t rec)
+km_equal(PyObject *a, PyObject *b, int level, uint32_t nslot)
 {
     if (a == b)
         return 1;
     if (level == 0) {
         const Leaf *la = (const Leaf *)a, *lb = (const Leaf *)b;
         return la->mask == lb->mask && !memcmp(la->data, lb->data,
-            sizeof(slot_t) * rec * leaf_n(la));
+            sizeof(slot_t) * nslot * leaf_n(la));
     }
     const Inner *ia = (const Inner *)a, *ib = (const Inner *)b;
     if (ia->mask != ib->mask
@@ -413,7 +415,7 @@ km_equal(PyObject *a, PyObject *b, int level, uint32_t rec)
         return 0;
     for (uint64_t mask = ia->mask; mask; mask &= mask - 1) {
         unsigned i = ctz64(mask);
-        if (!km_equal(ia->kids[i], ib->kids[i], level - 1, rec))
+        if (!km_equal(ia->kids[i], ib->kids[i], level - 1, nslot))
             return 0;
     }
     return 1;
@@ -427,8 +429,8 @@ kmap_equal_plain(const KMap *a, const KMap *b)
 {
     if (!a->root || !b->root)
         return a->root == b->root;
-    return a->levels == b->levels && a->rec == b->rec
-        && km_equal(a->root, b->root, a->levels, a->rec);
+    return a->levels == b->levels && a->nslot == b->nslot
+        && km_equal(a->root, b->root, a->levels, a->nslot);
 }
 
 // The record with the smallest nid > after (stored in *nid), or NULL. It
@@ -646,6 +648,7 @@ bt_ins(PyObject **pp, int height, const Ent *e, uint64_t tok,
     return 0;
 }
 
+// Inserts e. Returns 0, or -1 on error.
 int
 bt_insert(BTree *t, const Ent *e, uint64_t tok)
 {
@@ -782,6 +785,7 @@ bt_del(PyObject **pp, int height, const Ent *e, uint64_t tok)
     return 1;
 }
 
+// Removes e. Returns 1 if removed, 0 if absent, -1 on error.
 int
 bt_delete(BTree *t, const Ent *e, uint64_t tok)
 {
@@ -848,6 +852,7 @@ bt_seek(BIter *it, const BTree *t, const Ent *key)
     return bt_cur(it);
 }
 
+// The entry after the current one (NULL at the end), see bt_seek.
 const Ent *
 bt_next(BIter *it)
 {
@@ -1010,6 +1015,8 @@ bt_check_node(PyObject *n, int height, const Ent *lo, const Ent *hi,
     return 0;
 }
 
+// Verifies the order, node sizes and count of the tree (tests); raises
+// AssertionError if violated.
 int
 bt_check(const BTree *t)
 {

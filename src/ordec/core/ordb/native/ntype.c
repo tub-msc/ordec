@@ -145,10 +145,10 @@ ntype_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
                 "array_width must be between 1 and %d.", MAXWIDTH);
             return NULL;
         }
-        if (slot + ai->width > 64) {
+        if (slot + ai->width > MAXSLOT) {
             Py_DECREF(nt);
-            PyErr_SetString(PyExc_TypeError,
-                "Node types are limited to 63 attribute slots.");
+            PyErr_Format(PyExc_TypeError,
+                "Node types are limited to %d attribute slots.", MAXSLOT - 1);
             return NULL;
         }
         ai->slot = slot;
@@ -156,7 +156,7 @@ ntype_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
             nt->objmask |= (uint64_t)1 << slot;
         slot += ai->width;
     }
-    nt->rec = slot;
+    nt->nslot = slot;
     if (nt->nuse > MAXUSE) {
         Py_DECREF(nt);
         PyErr_Format(PyExc_TypeError,

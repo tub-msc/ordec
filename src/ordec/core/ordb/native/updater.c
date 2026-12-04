@@ -335,12 +335,12 @@ upd_insert_rows(Upd *u, PyObject *args)
     NType *nt = ntype_of_cls(cls);
     if (!nt)
         return NULL;
-    if (PyList_Size(cols_o) != nt->nattr || nt->nattr > 63) {
+    if (PyList_Size(cols_o) != nt->nattr || nt->nattr >= MAXSLOT) {
         PyErr_SetString(PyExc_ValueError, "one column per attribute expected");
         return NULL;
     }
-    Py_buffer nb, cb[64];
-    const int64_t *cols[64];
+    Py_buffer nb, cb[MAXSLOT];
+    const int64_t *cols[MAXSLOT];
     int ncb = 0;
     PyObject *ret = NULL;
     if (PyObject_GetBuffer(nids_o, &nb, PyBUF_SIMPLE) < 0)
