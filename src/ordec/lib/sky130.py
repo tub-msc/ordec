@@ -15,6 +15,7 @@ from ..schematic.spice_in import DeviceMapping
 from ..core import *
 from ..schematic import spice_params, Netlister
 from . import base, generic_mos, pdk_dirs
+from . import pdk_common
 from .pdk_common import PdkDict, check_dir, check_file, rundir
 from ..layout import makevias, write_gds, flatten
 from ..extlibrary import ExtLibrary
@@ -3367,20 +3368,4 @@ def run_magic_drc(l: Layout, use_tempdir: bool=True) -> DrcReport:
         l: the Layout to check.
         use_tempdir: run in a temporary directory instead of ./magic_drc.
     """
-    directory = Directory()
-    with rundir('magic_drc', use_tempdir) as cwd:
-        with open(cwd / "layout.gds", "wb") as f:
-            write_gds(l, f, directory)
-        top = directory.name_subgraph(l)
-        # Remove the report of a previous run in this directory, so a failure
-        # below cannot be mistaken for a fresh result. magic.log goes with the
-        # tempdir, so a failure re-raises with it.
-        (cwd / "drc.txt").unlink(missing_ok=True)
-        try:
-            run_magic(magic.DRC_SCRIPT, cwd, capture="magic.log", gds="layout.gds", top=top, report="drc.txt")
-        except subprocess.CalledProcessError as e:
-            text = (cwd / "magic.log").read_text(errors='replace')
-            raise Exception(f"Magic DRC run failed:\n{text}") from e
-        report = DrcReport(ref_layout=l, top_cell_name=top)
-        magic.parse_drc(cwd / "drc.txt", report, directory)
-        return report
+    return pdk_common.run_magic_drc(l, run_magic, use_tempdir)

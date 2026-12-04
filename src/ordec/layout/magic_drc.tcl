@@ -16,6 +16,10 @@ drc euclidean on
 drc style drc(full)
 # drc listall why checks on demand, without the background checker.
 drc off
+# Default units: rule descriptions in um, error boxes in internal units,
+# which $scale converts to um. The startup file of ihp-sg13g2 switches to
+# microns, which would apply the scale twice.
+units default
 gds read $gds
 set scale [cif scale out]
 set f [open $report w]

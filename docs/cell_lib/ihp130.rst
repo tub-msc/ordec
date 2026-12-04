@@ -1,6 +1,8 @@
 :mod:`ordec.lib.ihp130` --- IHP SG13G2 technology
 =================================================
 
+.. currentmodule:: ordec.lib.ihp130
+
 This cell library provides part of the `IHP Open PDK <https://github.com/IHP-GmbH/IHP-Open-PDK>`_.
 
 .. _ihp130_substrate_lvs:
@@ -21,6 +23,24 @@ Approaches that do **not** work:
 
 * A pin label directly on the substrate region: the deck's connectivity setup attaches no text/pin layer to the substrate, so such labels are ignored and the top-level substrate pin remains unnamed.
 * Netlisting ``sub`` as a global net (``.global sub!``) instead of explicit ``sub`` ports: the subcells then match, but the top-level pin comparison fails because the layout's implicit substrate pin has no name to match against ``SUB!``.
+
+.. _ihp130_drc:
+
+DRC
+---
+
+:func:`run_drc` runs the PDK's KLayout decks, the sign-off check. :func:`run_magic_drc` runs the full DRC of the PDK's magic technology (``ihp-sg13g2.tech``) as an independent check. The two rule sets overlap only in part: magic has no antenna, density, offgrid, forbidden-layer and pin checks and few of the slot, seal-ring and implant rules, and it implements some shared rules differently. Its category names are the rule ids that end its rule descriptions, which for derived values are expressions such as ``V1.a + 2 * M2.c``.
+
+On the cells of this library, magic reports violations that the KLayout decks do not:
+
+* ``Cmim``, ``Rfcmim``: MIM.e.
+* ``Bondpad`` (octagon): derived TopVia1 and TopVia2 rules (``TV1.b - 2 * TV1.c``, ``TV2.a + 2 * TV2.c``), with ``fill`` also Slt.c.
+* ``Isolbox``, ``Svaricap`` and the npn HBTs: ``LU.d, LU.d1``. ``Npn13G2l`` and ``Npn13G2v`` also "No unrelated diffusion or well may exist in the NPN area", ``Npn13G2`` also CntB.h1 (and CntB.b with ``nx`` > 1).
+* ``Svaricap``: also Gat, NW, Cnt, Act, pSD, NBL and nmosi rules, where KLayout reports nothing, or NW.e only with ``w`` = 3.74 µm.
+
+Both report the latch-up rules on a MOS device without a tap nearby and the minimum area on small ``Via`` cells.
+
+Magic is fast on analog blocks, but slows down sharply on routed standard-cell blocks, and :func:`run_magic_drc` checks each cell of the hierarchy flat with its subcells, so that a cell nested in others is checked again in each of them.
 
 .. _ihp130_pcell_differences:
 

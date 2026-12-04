@@ -68,6 +68,8 @@ def parse_drc(filename, report: DrcReport, directory: Directory = None):
     each shape involved, so that a spacing violation gives two items.
     Category names are the rule ids that end magic's rule descriptions, as in
     KLayout's reports, with the full description as category description.
+    A description without rule ids, ending in "()" or without parentheses,
+    gives its text without the "()" as category name.
 
     Args:
         filename: Path to the error list.
@@ -116,7 +118,7 @@ def parse_drc(filename, report: DrcReport, directory: Directory = None):
                     for b_why, b_rect in below):
                 continue
             m = re.search(r'\(([^()]*)\)$', why)
-            rule = m.group(1) if m else why
+            rule = m.group(1) if m and m.group(1) else why.removesuffix(' ()')
             if rule not in category_by_name:
                 category_by_name[rule] = report % DrcCategory(name=rule, description=why)
             if cell_name not in cell_by_name:

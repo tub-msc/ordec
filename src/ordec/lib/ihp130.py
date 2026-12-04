@@ -16,11 +16,12 @@ from ..core import *
 from ..schematic import spice_params, Netlister
 from ..sim.ngspice import NgspiceSetup
 from . import base, generic_mos, pdk_dirs
+from . import pdk_common
 from .pdk_common import PdkDict, check_dir, check_file, rundir
 from ..layout import makevias, write_gds, flatten
 from ..layout.style import read_layout_style
 from ..extlibrary import ExtLibrary
-from ..layout import klayout
+from ..layout import klayout, magic
 from ..layout.pnr import GridConfig
 
 @functools.cache
@@ -3719,6 +3720,32 @@ def run_drc(l: Layout, variant='maximal', use_tempdir: bool=True,
             klayout.parse_rdb(cwd / "density.lyrdb", report, directory)
 
         return report
+
+
+@public
+def run_magic(script: Path | str, cwd: Path, **kwargs):
+    """
+    Run a magic Tcl script with the PDK's magic technology
+    (ihp-sg13g2.tech). The arguments are those of
+    :func:`ordec.layout.magic.run`.
+    """
+    # Checked here instead of in pdk(), so that a PDK without magic files
+    # only fails here.
+    magic.run(script, cwd, check_file(pdk().root / "libs.tech/magic/ihp-sg13g2.magicrc"), **kwargs)
+
+
+@public
+def run_magic_drc(l: Layout, use_tempdir: bool=True) -> DrcReport:
+    """
+    Run the full DRC of the PDK's magic technology (ihp-sg13g2.tech) over a
+    layout, as a check independent of :func:`run_drc`. It covers different
+    rules than the KLayout decks, see :ref:`ihp130_drc`.
+
+    Args:
+        l: the Layout to check.
+        use_tempdir: run in a temporary directory instead of ./magic_drc.
+    """
+    return pdk_common.run_magic_drc(l, run_magic, use_tempdir)
 
 
 @public
