@@ -694,6 +694,16 @@ def test_cursor_paths():
     with pytest.raises(AttributeError):
         s.undefined
 
+    # Attribute assignment does not create children that reading the
+    # attribute would not return; item assignment does.
+    with pytest.raises(AttributeError, match=r"use x\['update'\] = "):
+        s.update = PathNode()
+    s['update'] = PathNode()
+    assert isinstance(s['update'], PathNode)
+    del s['update']
+    with pytest.raises(AttributeError, match="MyHead has no attribute 'labl'"):
+        s.labl = 'hello'
+
     s.sub.sub = PathNode()
     npath2 = s.sub.sub.npath
     assert (npath2.name, npath2.parent, npath2.ref) == ('sub', npath_nid, None)
@@ -922,6 +932,17 @@ def test_cursor_localref():
     n1_foo = s.n1 % MyNodeItem(text='n1 foo')
 
     assert n1_foo.ref == s.n1
+
+    # '%' on a node sets ref itself: passing ref as well, or adding a node
+    # without LocalRef 'ref', is rejected (NodeTuple and Inserter case).
+    for item in MyNodeItem(ref=s.n1), FuncInserter(MyNodeItem(ref=s.n1).insert_into):
+        with pytest.raises(TypeError, match="ref was also passed"):
+            s.n1 % item
+    for item in MyNode(), FuncInserter(MyNode().insert_into):
+        with pytest.raises(TypeError, match="MyNode has no LocalRef attribute 'ref'"):
+            s.n1 % item
+    # Nothing was inserted by the rejected statements:
+    assert list(s.all(MyNodeItem)) == [n1_foo] and list(s.all(MyNode)) == [s.n1]
 
 def test_cursor_externalref():
     class NodeExtRef(Node):

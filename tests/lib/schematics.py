@@ -220,7 +220,7 @@ class NetNamingTest(Cell):
         
         # (d) Unnamed net with associated named pin (and named port)
         s.d = Net(pin=self.symbol.d)
-        s.d % SchemPort(pos=Vec2R(2, 2), orient=East, ref=s.d)
+        s.d % SchemPort(pos=Vec2R(2, 2), orient=East)
         
         s.i0 = SchemInstance(Res('1k').symbol.portmap(n=a, p=s.b), pos=Vec2R(4, 2))
         s.i2 = SchemInstance(Res('1k').symbol.portmap(n=c, p=s.d), pos=Vec2R(9, 2))

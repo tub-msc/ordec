@@ -367,10 +367,10 @@ class IhpInv(Cell):
         s.pd = SchemInstance(nmos.portmap(s=s.vss, b=s.vss, g=s.a, d=s.y), pos=Vec2R(3, 2))
         s.pu = SchemInstance(pmos.portmap(s=s.vdd, b=s.vdd, g=s.a, d=s.y), pos=Vec2R(3, 8))
 
-        s.vdd % SchemPort(pos=Vec2R(2, 13), orient=East, ref=self.symbol.vdd)
-        s.vss % SchemPort(pos=Vec2R(2, 1), orient=East, ref=self.symbol.vss)
-        s.a % SchemPort(pos=Vec2R(1, 7), orient=East, ref=self.symbol.a)
-        s.y % SchemPort(pos=Vec2R(9, 7), orient=West, ref=self.symbol.y)
+        s.vdd % SchemPort(pos=Vec2R(2, 13), orient=East)
+        s.vss % SchemPort(pos=Vec2R(2, 1), orient=East)
+        s.a % SchemPort(pos=Vec2R(1, 7), orient=East)
+        s.y % SchemPort(pos=Vec2R(9, 7), orient=West)
 
         s.vss % SchemWire([Vec2R(2, 1), Vec2R(5, 1), Vec2R(8, 1), Vec2R(8, 4), Vec2R(7, 4)])
         s.vss % SchemWire([Vec2R(5, 1), s.pd.pos + nmos.s.pos])

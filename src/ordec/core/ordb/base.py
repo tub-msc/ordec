@@ -957,6 +957,13 @@ class Node(_ordb.NodeBase, metaclass=NodeMeta, build_node=False):
     the the X.Tuple object is attached to a subgraph, for example using the
     modulo ('%') operator.
 
+    ``root % X(...)`` inserts X as it is and returns the new node.
+    ``node % X(...)`` additionally sets the attribute ``ref`` of X to
+    ``node``, so ``net % SchemWire(...)`` is short for
+    ``root % SchemWire(ref=net, ...)``. X must have a :class:`LocalRef`
+    attribute named ``ref`` for this, and ``ref`` must not be passed in
+    addition (TypeError otherwise).
+
     Node objects are cursors: they select a node (subgraph, nid) and read
     its attributes from the subgraph on access. The cursor of an empty path
     (:class:`PathNode`) selects an NPath instead of a node.
@@ -1114,16 +1121,31 @@ class Node(_ordb.NodeBase, metaclass=NodeMeta, build_node=False):
     def __mod__(self, node: Inserter) -> 'Node':
         """
         Inserts node and sets 'ref' attribute of the inserted node to
-        the nid of the selected node.
+        the nid of the selected node. The inserted node must have a LocalRef
+        attribute 'ref', and ref must not be passed in addition (TypeError
+        otherwise).
         """
         if isinstance(node, NodeTuple):
             # Simple case, in one call of the native core:
             return self.subgraph._add1(node, self.nid)
         else:
-            # Complex case:
+            # Complex case, with the checks and messages of _add1:
             def inserter_func(sgu, primary_nid):
                 main_nid = node.insert_into(sgu, primary_nid)
-                sgu.update(sgu.target_subgraph.row(main_nid).set(ref=self.nid), main_nid)
+                row = sgu.target_subgraph.row(main_nid)
+                name = row._cursor_type.__name__
+                ad = row._attrdesc_by_name.get('ref')
+                if ad is None or not ad.is_nid():
+                    raise TypeError(
+                        f"{name} has no LocalRef attribute 'ref' for '%' to "
+                        "set to the left-hand node. Add it to the subgraph "
+                        "root instead.")
+                if row.ref is not None:
+                    raise TypeError(
+                        f"'%' sets the attribute 'ref' of {name} to the "
+                        "left-hand node, but ref was also passed. Omit ref, "
+                        "or add the node to the subgraph root instead.")
+                sgu.update(row.set(ref=self.nid), main_nid)
                 return main_nid
             nid_new = self.subgraph.add(FuncInserter(inserter_func))
         # Optimization: lookup_npath is disabled, because this newly added node has no NPath.
@@ -1174,6 +1196,13 @@ class NonLeafNode(Node, build_node=False):
     """
     NonLeafNodes differ from other Nodes in that they can have children
     in the NPath hierarchy.
+
+    Children are created and read by item (``x['name']``, ``x[0]``) or,
+    for string names, by attribute (``x.name``). Attributes and methods of
+    the node take precedence over children of the same name: ``x.update``
+    is always the method. Attribute assignment therefore never creates
+    such a child, but raises; item access is unrestricted, e.g. for names
+    from imported netlists.
     """
 
     # The attribute handlers wrap the item handlers:
@@ -1193,7 +1222,26 @@ class NonLeafNode(Node, build_node=False):
             # See https://stackoverflow.com/a/61550073 on why object is used instead of super().
             object.__setattr__(self, k, v)
         except AttributeError:
-            # If this is unsuccessful (e.g. no such attribute), try to create a child node with k as NPath:
+            exists = hasattr(type(self), k)
+            if not isinstance(v, Node) and not hasattr(v, 'insert_into'):
+                # v cannot become a child (see __setitem__): this is a
+                # failed attribute assignment.
+                if exists:
+                    raise
+                # Most likely a misspelled attribute name.
+                raise AttributeError(
+                    f"{type(self).canonical_cls().__name__} has no "
+                    f"attribute {k!r}.") from None
+            if exists:
+                # k is a method, read-only property or the like. A child
+                # of this name would be shadowed on reading x.k, so it is
+                # not created by attribute assignment.
+                raise AttributeError(
+                    f"{k!r} is an attribute of "
+                    f"{type(self).canonical_cls().__name__}. To create a "
+                    f"child node of this name, use x[{k!r}] = ...; read it "
+                    f"as x[{k!r}].") from None
+            # No such attribute: create a child node with k as NPath.
             self.__setitem__(k, v)
 
     def __delattr__(self, k):

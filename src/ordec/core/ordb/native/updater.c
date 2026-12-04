@@ -496,9 +496,22 @@ sg_add1(Sg *sg, PyObject *args)
         return NULL;
     Py_INCREF(node);
     if (ref) {
-        if (nt->ref_attr < 0) {
-            PyErr_SetString(PyExc_AttributeError,
-                "Unknown attributes provided: ref");
+        // Same checks and messages as the Inserter case of Node.__mod__.
+        const char *msg = NULL;
+        if (nt->ref_attr < 0
+                || nt->attrs[nt->ref_attr].ref_kind != REF_LOCAL)
+            msg = "%S has no LocalRef attribute 'ref' for '%%' to set to "
+                "the left-hand node. Add it to the subgraph root instead.";
+        else if (PyTuple_GetItem(node, nt->ref_attr) != Py_None)
+            msg = "'%%' sets the attribute 'ref' of %S to the left-hand "
+                "node, but ref was also passed. Omit ref, or add the node "
+                "to the subgraph root instead.";
+        if (msg) {
+            PyObject *name = PyType_GetName(
+                (PyTypeObject *)nt->cursor_type);
+            if (name)
+                PyErr_Format(PyExc_TypeError, msg, name);
+            Py_XDECREF(name);
             Py_DECREF(node);
             return NULL;
         }
