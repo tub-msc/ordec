@@ -100,6 +100,12 @@
       makeWrapper $out/lib/openvaf-r $out/bin/openvaf-r --prefix PATH : ${pkgs.binutils-unwrapped}/bin
     '';
 
+    # VACASK with the parsers for ngspice netlists (see support/nix/vacask.nix).
+    vacask = import ./support/nix/vacask.nix {
+      inherit pkgs lib openvaf;
+      openvaf-runtime = openvaf-slim;
+    };
+
     # Yosys without yosys-config (for plugin builds; references gcc) and the
     # formal verification scripts. Yosys finds its share dir relative to the
     # binary.
@@ -134,15 +140,20 @@
       sourceRoot = ".";
       dontBuild = true;
       dontFixup = true;
+      # VACASK reads the double-quoted dw of res_generic_po as string and
+      # rejects it. ngspice ignores it, so removing it keeps ngspice's
+      # results (see ordec.lib.sky130.vacask_netlist_setup).
       installPhase = ''
         rm -r sky130{A,B}/libs.tech/{xschem,openlane}
+        sed -i 's| dw="-tol_poly/2-poly_dw/2"||' sky130{A,B}/libs.tech/ngspice/sky130_fd_pr__model__r+c.model.spice
         mkdir $out
         mv sky130A sky130B $out/
       '';
     };
 
     # Source plus the compiled Verilog-A models (libs.tech/ngspice/osdi), as
-    # the Docker image has it.
+    # the Docker image has it, and the models for VACASK (libs.tech/vacask),
+    # converted by VACASK's sg13g2tovc.
     pdk-ihp-sg13g2 = pkgs.stdenv.mkDerivation {
       pname = "pdk-ihp-sg13g2";
       version = "0.3.0";
@@ -154,7 +165,7 @@
         postFetch = "rm -r $out/ihp-sg13g2/libs.doc $out/ihp-sg13g2/libs.tech/openems";
         hash = "sha256-hu7KtFvtFIycpVRQo+ptw07KXxN767K97J3U3+kIn0g=";
       };
-      nativeBuildInputs = [ openvaf ];
+      nativeBuildInputs = [ openvaf pkgs.python3 ];
       dontFixup = true;
       # --compile-model-generic: by default, OpenVAF compiles for the CPU of
       # the build machine, and ngspice dies with "illegal instruction" when
@@ -167,6 +178,14 @@
         ./openvaf-compile-va.sh --compile-model-generic
         for m in psp103 psp103_nqs r3_cmc mosvar; do test -f ../ngspice/osdi/$m.osdi; done
         cd -
+        # sg13g2tovc expects the I/O cells under the name of newer PDK
+        # versions.
+        ln -s sg13g2_io.spi ihp-sg13g2/libs.ref/sg13g2_io/spice/sg13g2_io.spice
+        PDK_ROOT=$PWD PDK=ihp-sg13g2 PYTHONPATH=${vacask}/lib/vacask/python \
+          python3 -m sg13g2tovc --openvaf-options --target_cpu generic
+        rm ihp-sg13g2/libs.ref/sg13g2_io/spice/sg13g2_io.spice
+        for m in psp103 psp103_nqs r3_cmc mosvar; do test -f ihp-sg13g2/libs.tech/vacask/osdi/$m.osdi; done
+        test -f ihp-sg13g2/libs.tech/vacask/models/sg13g2_vacask_common.lib
       '';
       installPhase = "cp -r ihp-sg13g2 $out";
     };
@@ -180,9 +199,9 @@
     };
 
     # For development: with yosys-config and the OpenVAF build dependencies.
-    tools = [ ngspice klayout magic-vlsi yosys openvaf ];
+    tools = [ ngspice vacask klayout magic-vlsi yosys openvaf ];
     # For the ordec package, the images and tests.yaml.
-    runtimeTools = [ ngspice klayout magic-vlsi yosys-slim openvaf-slim ];
+    runtimeTools = [ ngspice vacask klayout magic-vlsi yosys-slim openvaf-slim ];
 
     # Python
     # ======
@@ -273,7 +292,7 @@
     };
   in {
     packages.${system} = {
-      inherit ngspice klayout magic-vlsi yosys yosys-slim openvaf openvaf-slim pdk-sky130 pdk-ihp-sg13g2;
+      inherit ngspice vacask klayout magic-vlsi yosys yosys-slim openvaf openvaf-slim pdk-sky130 pdk-ihp-sg13g2;
       inherit ordec image-env image hub-image;
       inherit (py) web;
       default = ordec;
