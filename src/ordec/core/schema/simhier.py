@@ -157,24 +157,31 @@ class SimHierarchy(SubgraphRoot):
     def subcursor(self):
         return SimHierarchySubcursor((self, None, self.schematic))
 
-    def simulate(self, enable_savecurrents: bool = True, corner=None,
-            options: 'NgspiceOptions|None' = None, **kwargs) -> 'Simulator':
+    def simulate(self, simulator: str = "ngspice",
+            enable_savecurrents: bool = True, corner=None, options=None,
+            **kwargs) -> 'Simulator':
         """
         Args:
-            enable_savecurrents: Enable .option savecurrents in the netlist.
+            simulator: "ngspice" (default) or "vacask", see
+                :class:`ordec.sim.Simulator`.
+            enable_savecurrents: Record pin currents of leaf devices.
             corner: Process corner, interpreted by the PDK in use.
-            options: :class:`ordec.sim.NgspiceOptions`, e.g. a set shared
-                by several testbenches.
-            kwargs: Fields of :class:`ordec.sim.NgspiceOptions`, as an
+            options: Options of the selected simulator
+                (:class:`ordec.sim.NgspiceOptions` or
+                :class:`ordec.sim.VacaskOptions`), e.g. a set shared by
+                several testbenches.
+            kwargs: Fields of the simulator's options class, as an
                 alternative to options.
         """
-        from ...sim import Simulator, NgspiceOptions
-        if options is None:
-            options = NgspiceOptions(**kwargs)
-        elif kwargs:
-            raise TypeError("Pass either options or NgspiceOptions fields as keyword arguments, not both.")
-        return Simulator(self, enable_savecurrents=enable_savecurrents,
-            corner=corner, options=options)
+        from ...sim import Simulator, SIMULATORS
+        if kwargs:
+            if options is not None:
+                raise TypeError("Pass either options or option fields as keyword arguments, not both.")
+            if simulator in SIMULATORS:
+                options = SIMULATORS[simulator].options_class(**kwargs)
+        return Simulator(self, simulator=simulator,
+            enable_savecurrents=enable_savecurrents, corner=corner,
+            options=options)
 
     def schematic_or_symbol_at(self, inst: Optional['SimInstance']):
         """Helper function for of_subgraph of SimNet.eref and SimInstance.eref."""

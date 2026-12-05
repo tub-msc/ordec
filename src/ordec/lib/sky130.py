@@ -1105,7 +1105,7 @@ class Mos(GuardedDevice):
     def ngspice_internal_device(self):
         # The PDK netlists a model subcircuit around a single BSIM4 device
         # named m<model_name>; needed to save/read device parameters (see
-        # Simulator._param_save_directives).
+        # Ngspice.add_saves).
         return f"m{self.model_name}"
 
     def ngspice_netlist(self, netlister, inst):

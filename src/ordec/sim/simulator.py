@@ -1,91 +1,77 @@
 # SPDX-FileCopyrightText: 2025 ORDeC contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""High-level simulation interface bridging ORDB and ngspice.
+"""High-level simulation interface bridging ORDB and the simulators.
 
-Simulator takes a SimHierarchy, netlists it, runs ngspice in batch mode,
-and maps rawfile results back onto SimNet, SimPin and SimParam nodes."""
+Simulator takes a SimHierarchy, netlists it for the selected simulator
+(ngspice or VACASK), runs the simulator in batch mode and maps the rawfile
+results back onto SimNet, SimPin and SimParam nodes."""
 
 import logging
-import os
 from typing import Literal
 
 logger = logging.getLogger(__name__)
 
 from ..core import *
 from ..core.context import NodeContext
-from .ngspice import NgspiceSetup, ngspice_batch
-from ..schematic import Netlister, NgspiceOptions
+from .ngspice import Ngspice
+
+#: Simulator name -> backend class. A backend implements the
+#: simulator-specific parts of Simulator (see Ngspice).
+SIMULATORS = {
+    'ngspice': Ngspice,
+}
 
 
-def parse_signal_name(name):
-    """Parse a rawfile-style ngspice signal name into (node_name, subname).
-
-    Returns (node_name, subname) where subname is None for voltage nodes,
-    or a string like "branch" / "is" for currents and device parameters.
-    """
-    def strip_type_prefix(s):
-        """Strip single-letter SPICE device type prefix (e.g. 'm.', 'n.')."""
-        if len(s) > 2 and s[1] == '.' and s[0].isalpha():
-            return s[2:]
-        return s
-
-    if name.startswith("v(") and name.endswith(")"):
-        inner = name[2:-1]
-        if inner.startswith("@") and "[" in inner:
-            bracket = inner.index("[")
-            return (strip_type_prefix(inner[1:bracket]), inner[bracket+1:-1])
-        if "#" in inner:
-            inner = strip_type_prefix(inner)
-            path, param = inner.rsplit("#", 1)
-            return (path, param)
-        return (inner, None)
-    if name.startswith("i(") and name.endswith(")"):
-        inner = name[2:-1]
-        if inner.startswith("@") and "[" in inner:
-            bracket = inner.index("[")
-            return (strip_type_prefix(inner[1:bracket]), inner[bracket+1:-1])
-        if ":" in inner:
-            inst, port = inner.rsplit(":", 1)
-            return (inst, port)
-        return (inner, "branch")
-    if name.startswith("@") and "[" in name:
-        bracket = name.index("[")
-        return (strip_type_prefix(name[1:bracket]), name[bracket+1:-1])
-    return (name, None)
+class SimulatorUnsupported(Exception):
+    """A cell or analysis that the selected simulator does not support."""
 
 
 class Simulator:
-    """Batch-mode ngspice simulator.
+    """Batch-mode circuit simulator.
 
-    Netlists a SimHierarchy, runs ngspice in batch mode (streaming results
-    to disk), and maps rawfile results back onto SimNet, SimPin and
-    SimParam nodes. Prefer the :meth:`SimHierarchy.simulate` convenience
-    method over constructing this directly, e.g. ``simhier.simulate().op()``
-    instead of ``Simulator(simhier).op()``.
+    Netlists a SimHierarchy for the selected simulator, runs it in batch
+    mode (streaming results to disk), and maps rawfile results back onto
+    SimNet, SimPin and SimParam nodes. Prefer the
+    :meth:`SimHierarchy.simulate` convenience method over constructing this
+    directly, e.g. ``simhier.simulate().op()`` instead of
+    ``Simulator(simhier).op()``.
 
     Args:
         simhier: The simulation hierarchy to simulate.
-        enable_savecurrents: Enable .option savecurrents in the netlist.
+        simulator: Name of the simulator, a key of SIMULATORS ("ngspice"
+            or "vacask").
+        enable_savecurrents: Record pin currents of leaf devices.
         corner: Process corner, interpreted by the PDK in use (e.g.
             :class:`ordec.lib.ihp130.Corner` for ihp130 or
             :class:`ordec.lib.sky130.Corner` for sky130). None selects the
             PDK's typical corner.
-        options: ngspice options such as temperature, tolerances and
-            integration method. None keeps ngspice's defaults.
+        options: Simulator options of the class matching simulator
+            (:class:`NgspiceOptions` for ngspice). None keeps the
+            simulator's defaults.
     """
 
-    def __init__(self, simhier: SimHierarchy, enable_savecurrents: bool = True,
-                 corner=None, options: NgspiceOptions|None = None):
+    def __init__(self, simhier: SimHierarchy, simulator: str = "ngspice",
+            enable_savecurrents: bool = True, corner=None, options=None):
+        try:
+            backend_class = SIMULATORS[simulator]
+        except KeyError:
+            raise ValueError(f"Unknown simulator {simulator!r}, expected one"
+                f" of {', '.join(map(repr, SIMULATORS))}.") from None
+        self.backend = backend_class()
+        if options is None:
+            options = backend_class.options_class()
+        elif not isinstance(options, backend_class.options_class):
+            raise TypeError(f"Simulator {simulator!r} takes options of type"
+                f" {backend_class.options_class.__name__}, not {options!r}.")
+
         self.simhier = simhier
         self.top = self.simhier.schematic
-
         self.directory = Directory()
 
         progress("Netlisting")
-        self.netlister = Netlister(
-            self.directory, enable_savecurrents=enable_savecurrents,
-            corner=corner, options=options)
+        self.netlister = self.backend.netlister(self.directory,
+            enable_savecurrents, corner, options)
         self.netlister.netlist_hier(self.top)
 
     def hier_simobj_of_name(self, name: str) -> SimInstance|SimNet:
@@ -95,46 +81,10 @@ class Simulator:
         """Return a context for ORD simulation view generators."""
         return NodeContext(self)
 
-    def collect_ngspice_setup(self):
-        commands = []
-        env = dict(os.environ)
-        for func in self.netlister.ngspice_setup_funcs:
-            setup = func()
-            commands.extend(setup.commands)
-            for k, v in setup.env.items():
-                if k in env and env[k] != v:
-                    raise ValueError(
-                        f"Conflicting ngspice env for {k!r}: "
-                        f"{env[k]!r} vs {v!r}")
-                env[k] = v
-        return commands, env
-
-    def _param_save_directives(self):
-        """
-        Yield ngspice save directives for all device parameters known to the
-        instantiated cells (via ngspice_save_params).
-
-        Devices below the top level must be referenced with their device
-        type letter prefixed (e.g. ``@m.xdut.mm1[gm]``). PDK cells that
-        wrap the actual device in a model subcircuit report the inner
-        device name via ngspice_internal_device (e.g. ihp130's
-        ``nsg13_lv_nmos``), which is appended to the path.
-        """
-        for si in self.simhier.all(SimInstance):
-            if si.schematic is not None:
-                continue
-            cell = si.eref.symbol.cell
-            params = cell.ngspice_save_params()
-            if not params:
-                continue
-            name = self.netlister.name_hier_simobj(si)
-            internal = cell.ngspice_internal_device()
-            if internal is not None:
-                name = f"{internal[0]}.{name}.{internal}"
-            elif "." in name:
-                name = f"{name.split('.')[-1][0]}.{name}"
-            for param in params:
-                yield f"@{name}[{param}]"
+    def _add_saves(self, save_params):
+        leaves = [(self.netlister.name_hier_simobj(si), si.eref.symbol.cell)
+            for si in self.simhier.all(SimInstance) if si.schematic is None]
+        self.backend.add_saves(self.netlister, leaves, save_params)
 
     def _store_results(self, sim_array: SimArray):
         """Assign result columns to SimNet/SimPin/SimParam nodes."""
@@ -160,7 +110,7 @@ class Simulator:
         for i, f in data_fields:
             fid = f.fid
             column = sim_array.column(i)
-            node_name, subname = parse_signal_name(fid)
+            node_name, subname = self.backend.signal_name(fid)
             try:
                 sense = None
                 if subname == "branch":
@@ -194,11 +144,11 @@ class Simulator:
                         full_subname = subname
 
                     # siminstance can be a hierarchical cell here; only leaf
-                    # cells carry the ngspice_* hooks.
+                    # cells carry the netlisting hooks.
                     cell = siminstance.eref.symbol.cell
                     is_leaf = isinstance(cell, SimLeafCell)
                     if is_leaf:
-                        pin_map = cell.ngspice_current_pins()
+                        pin_map = self.backend.current_pins(cell)
                     else:
                         pin_map = {}
 
@@ -236,36 +186,25 @@ class Simulator:
                         # Parameters of a device wrapped in a PDK model
                         # subcircuit belong to the wrapping instance:
                         if is_leaf:
-                            internal = cell.ngspice_internal_device()
+                            internal = self.backend.internal_device(cell)
                             if internal is not None and remaining_path == [internal]:
                                 full_subname = subname
                         simparam = self.simhier % SimParam(
                             instance=siminstance, name=full_subname)
                         simparam.value = column
             except KeyError:
+                # Signals without a counterpart in the SimHierarchy, e.g.
+                # internal nodes of device models.
                 continue
 
-    def _save_all_params(self):
-        """Add .save directives to the netlist for device parameters."""
-        self.netlister.add(".save all")
-        for directive in self._param_save_directives():
-            self.netlister.add(f".save {directive}")
-
-    def _run(self, tran_tstop=None) -> SimArray:
-        commands, env = self.collect_ngspice_setup()
-        return ngspice_batch(
-            self.netlister.out(),
-            spiceinit_commands=commands,
-            env=env,
-            tran_tstop=tran_tstop,
-        )
+    def _run(self, tran_tstop=None):
+        self._store_results(self.backend.run(self.netlister, tran_tstop))
 
     def op(self, save_params=False):
         self.simhier.sim_type = SimType.OP
-        if save_params:
-            self._save_all_params()
-        self.netlister.add(".op")
-        self._store_results(self._run())
+        self._add_saves(save_params)
+        self.backend.add_op(self.netlister)
+        self._run()
 
     def tran(self, tstep, tstop, tstart=R(0), tmax=None, uic=False,
              save_params=False):
@@ -284,44 +223,36 @@ class Simulator:
                 start at 0. Useful to precharge a state deterministically
                 or when the DC solution is ill-defined (oscillators).
             save_params: Also record the device parameters listed by each
-                cell's ngspice_save_params().
+                leaf cell (ngspice_save_params etc.).
         """
         self.simhier.sim_type = SimType.TRAN
-        if save_params:
-            self._save_all_params()
-        args = [R(tstep).compat_str(), R(tstop).compat_str(),
-                R(tstart).compat_str()]
-        if tmax is not None:
-            args.append(R(tmax).compat_str())
-        if uic:
-            args.append("uic")
-        self.netlister.add(".tran", *args)
-        self._store_results(self._run(tran_tstop=R(tstop)))
+        self._add_saves(save_params)
+        self.backend.add_tran(self.netlister, R(tstep), R(tstop), R(tstart),
+            None if tmax is None else R(tmax), uic)
+        self._run(tran_tstop=R(tstop))
 
     def ac(self, scheme: Literal["dec", "oct", "lin"], n: int,
            fstart: R, fstop: R, save_params=False):
+        if scheme not in ("dec", "oct", "lin"):
+            raise ValueError(f"Invalid AC scheme {scheme!r}.")
         self.simhier.sim_type = SimType.AC
-        if save_params:
-            self._save_all_params()
-        self.netlister.add(
-            ".ac", scheme, str(n),
-            R(fstart).compat_str(), R(fstop).compat_str())
-        self._store_results(self._run())
+        self._add_saves(save_params)
+        self.backend.add_ac(self.netlister, scheme, n, R(fstart), R(fstop))
+        self._run()
 
     def dc_sweep(self, source, vstart, vstop, step_count: int, save_params=False):
+        """
+        DC sweep of the DC value of source (a SchemInstance of an
+        independent source) from vstart to vstop in step_count points.
+        """
         if step_count < 2:
             raise ValueError("step_count must be >= 2")
         source_name = self.directory.existing_name_node(source)
-        vstart = R(vstart)
-        vstop = R(vstop)
-        vstep = (vstop - vstart) / R(step_count - 1)
         self.simhier.sim_type = SimType.DCSWEEP
-        if save_params:
-            self._save_all_params()
-        self.netlister.add(
-            ".dc", source_name,
-            vstart.compat_str(), vstop.compat_str(), vstep.compat_str())
-        self._store_results(self._run())
+        self._add_saves(save_params)
+        self.backend.add_dc_sweep(self.netlister, source_name,
+            R(vstart), R(vstop), step_count)
+        self._run()
 
     def temp_sweep(self, start, stop, step_count: int, save_params=False):
         """
@@ -332,13 +263,7 @@ class Simulator:
         """
         if step_count < 2:
             raise ValueError("step_count must be >= 2")
-        start = R(start)
-        stop = R(stop)
-        step = (stop - start) / R(step_count - 1)
         self.simhier.sim_type = SimType.DCSWEEP
-        if save_params:
-            self._save_all_params()
-        self.netlister.add(
-            ".dc", "temp",
-            start.compat_str(), stop.compat_str(), step.compat_str())
-        self._store_results(self._run())
+        self._add_saves(save_params)
+        self.backend.add_temp_sweep(self.netlister, R(start), R(stop), step_count)
+        self._run()

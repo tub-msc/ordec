@@ -785,7 +785,7 @@ class Mos(SimLeafCell):
     def ngspice_internal_device(self):
         # The PDK netlists a model subcircuit around a single PSP103
         # (OSDI) device named N<model_name>; needed to save/read device
-        # parameters (see Simulator._param_save_directives).
+        # parameters (see Ngspice.add_saves).
         return f"n{self.model_name}"
 
     def ngspice_netlist(self, netlister, inst):
