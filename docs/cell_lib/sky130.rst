@@ -55,5 +55,5 @@ Cells
   :members:
   :member-order: groupwise
   :undoc-members:
-  :exclude-members: instances, ngspice_netlist, discoverable_instances, params_check, params_list, params_preprocess, params_rewrite
+  :exclude-members: instances, ngspice_netlist, vacask_netlist, discoverable_instances, params_check, params_list, params_preprocess, params_rewrite
   :inherited-members:
