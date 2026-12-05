@@ -103,10 +103,9 @@ class VacaskNetlister(Netlister):
         self.loads = [] # OSDI files of device models
         self.models = {} # model name -> model line
         self.control = []
-        # Search paths for relative load/include directives, e.g. of PDK
-        # model files (VACASK's module/include path).
+        # Search path for relative load directives, e.g. of PDK model files
+        # (VACASK's module path).
         self.module_paths = []
-        self.include_paths = []
         # Initial conditions for transient analyses with uic (see add_ic).
         self.ics = []
         self.in_subckt = False
@@ -130,10 +129,6 @@ class VacaskNetlister(Netlister):
     def require_module_path(self, path):
         if str(path) not in self.module_paths:
             self.module_paths.append(str(path))
-
-    def require_include_path(self, path):
-        if str(path) not in self.include_paths:
-            self.include_paths.append(str(path))
 
     def add_ic(self, inst: SchemInstance, pins: list[Pin], value: R):
         """
@@ -202,7 +197,7 @@ class VacaskNetlister(Netlister):
 
 
 def vacask_batch(netlist: str, module_paths: list[str] = (),
-        include_paths: list[str] = (), tran_tstop: R|None = None) -> SimArray:
+        tran_tstop: R|None = None) -> SimArray:
     """
     Runs VACASK on a netlist with a single analysis named "sim" and returns
     its results. Runs are cancellable and report progress like
@@ -210,8 +205,6 @@ def vacask_batch(netlist: str, module_paths: list[str] = (),
 
     Args:
         module_paths: Directories searched first for relative load
-            directives.
-        include_paths: Directories searched first for relative include
             directives.
         tran_tstop: Stop time of a transient analysis, enabling a
             progress fraction.
@@ -221,12 +214,8 @@ def vacask_batch(netlist: str, module_paths: list[str] = (),
         (tmppath / "netlist.sim").write_text(netlist)
         # VACASK reads the configuration files of the system and the user
         # (~/.vacaskrc.toml) unless one is given with --tomlfile.
-        def toml_list(paths):
-            return "[" + ", ".join(f'"{p}"' for p in paths) + "]"
-        (tmppath / "vacask.toml").write_text(
-            "[Paths]\n"
-            f"module_path_prefix = {toml_list(module_paths)}\n"
-            f"include_path_prefix = {toml_list(include_paths)}\n")
+        paths = ", ".join(f'"{p}"' for p in module_paths)
+        (tmppath / "vacask.toml").write_text(f"[Paths]\nmodule_path_prefix = [{paths}]\n")
 
         rawfile = tmppath / "sim.raw"
         monitor = None if tran_tstop is None else RawfileMonitor(rawfile, tran_tstop)
@@ -344,8 +333,7 @@ class Vacask:
         self.scale_quantity = Quantity.TEMPERATURE
 
     def run(self, netlister, tran_tstop=None) -> SimArray:
-        sim_array = vacask_batch(netlister.out(), netlister.module_paths,
-            netlister.include_paths, tran_tstop)
+        sim_array = vacask_batch(netlister.out(), netlister.module_paths, tran_tstop)
         # VACASK's rawfiles have no vector types: the quantities follow from
         # the analysis and the signal names.
         result_fields = []
