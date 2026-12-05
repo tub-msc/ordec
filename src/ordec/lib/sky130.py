@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from ..schematic.spice_in import DeviceMapping
 from ..core import *
 from ..schematic import spice_params, Netlister
+from ..sim.batch import SimulatorUnsupported
 from . import base, generic_mos, pdk_dirs
 from .pdk_common import PdkDict, check_dir, check_file, rundir
 from ..layout import makevias, write_gds, flatten
@@ -106,20 +107,74 @@ def netlister_corner(netlister) -> Corner:
         raise TypeError(f"sky130 expects a sky130.Corner, not {netlister.corner!r}.")
     return corner
 
-def netlist_setup(netlister):
-    if netlister.lvs:
-        return
-    # The contents of a section of the PDK's sky130.lib.spice, which only has
-    # a few combinations of the corners.
+def corner_files(netlister) -> list[Path]:
+    """
+    The model files of the netlister's corner: the contents of a section of
+    the PDK's sky130.lib.spice, which only has a few combinations of the
+    corners.
+    """
     corner = netlister_corner(netlister)
     root = pdk().ngspice_lib.parent
     rc = f"res_{corner.res.value}__cap_{corner.cap.value}"
+    mos = corner.mos.value
+    return [root / path for path in (f"corners/{mos}.spice", f"r+c/{rc}.spice",
+        f"r+c/{rc}__lin.spice", f"corners/{mos}/specialized_cells.spice")]
+
+def netlist_setup(netlister):
+    if netlister.lvs:
+        return
     netlister.add(".param", "mc_mm_switch=0")
     netlister.add(".param", "mc_pr_switch=0")
-    mos = corner.mos.value
-    for path in (f"corners/{mos}.spice", f"r+c/{rc}.spice", f"r+c/{rc}__lin.spice",
-            f"corners/{mos}/specialized_cells.spice"):
-        netlister.add(".include", f"\"{root / path}\"")
+    for path in corner_files(netlister):
+        netlister.add(".include", f"\"{path}\"")
+
+# The SRAM devices have BSIM3 models of version 3.2, which VACASK runs on its
+# BSIM3 3.3: the latch NMOS deviates by 26% from ngspice, the pass PMOS does
+# not converge.
+BSIM3V32_VACASK = "VACASK runs the BSIM3 3.2 model on BSIM3 3.3, deviating from ngspice."
+
+@functools.cache
+def check_vacask_models(rc_models: Path):
+    """
+    VACASK reads the double-quoted dw of res_generic_po in the PDK's
+    sky130_fd_pr__model__r+c.model.spice as string and rejects it. ngspice
+    ignores it, so removing it keeps ngspice's results; the Nix PDK has it
+    removed.
+    """
+    if 'dw="' in rc_models.read_text():
+        raise ValueError(f"VACASK cannot read the double-quoted dw of res_generic_po in"
+            f" {rc_models}, remove it (ngspice ignores it): sed -i"
+            f" 's| dw=\"-tol_poly/2-poly_dw/2\"||' {rc_models}")
+
+def vacask_netlist_setup(netlister):
+    """
+    VACASK counterpart of netlist_setup: VACASK reads the ngspice model files
+    itself (lang=ngspice).
+    """
+    check_vacask_models(pdk().ngspice_lib.parent / "sky130_fd_pr__model__r+c.model.spice")
+    netlister.add("parameters", "mc_mm_switch=0", "mc_pr_switch=0")
+    for path in corner_files(netlister):
+        netlister.add("include", f'"{path}"', "lang=ngspice")
+    # VACASK does not take over the ".option scale=1.0u" of the model files.
+    # The model cards have parameters that VACASK's device models lack and
+    # ngspice ignores (e.g. scalm of the diodes).
+    netlister.add_control('options scale=1e-6 unknownparam="warn"')
+
+def vacask_card(netlister, inst, prefix: str, pins: list, model: str, params: dict):
+    """
+    Adds a device of the PDK's models to a VACASK netlist, as ngspice card
+    with the given prefix: x for a subcircuit call, otherwise (R, D) a device
+    of a model card, which VACASK names m_<model>. The parameters are those
+    of the ngspice card (dimensions in um, see vacask_netlist_setup), with
+    VACASK's $mfactor for m.
+    """
+    netlister.require_netlist_setup(vacask_netlist_setup)
+    netlister.add(
+        netlister.name_obj(inst, prefix=prefix),
+        netlister.terminals(inst, pins),
+        # VACASK reads the (case-insensitive) ngspice names in lowercase.
+        model.lower() if prefix == "x" else f"m_{model.lower()}",
+        *spice_params({"$mfactor" if name == "m" else name: value for name, value in params.items()}))
 
 @public
 class SKY130(Cell):
@@ -1124,6 +1179,24 @@ class Mos(GuardedDevice):
                     'm': self.m,
                 }))
             return
+        netlister.add(
+            netlister.name_obj(inst, prefix="x"),
+            netlister.portmap(inst, pins),
+            self.model_name,
+            *spice_params(self.spice_params()))
+
+    def vacask_save_params(self):
+        return self.ngspice_save_params()
+
+    def vacask_internal_device(self):
+        return self.ngspice_internal_device()
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_card(netlister, inst, "x", [inst.symbol.d, inst.symbol.g, inst.symbol.s, inst.symbol.b],
+            self.model_name, self.spice_params())
+
+    def spice_params(self) -> dict:
+        """Parameters of the model subcircuit call, for ngspice."""
         # sky130 uses ".option scale=1.0u", so ngspice scales:
         # - linear dimensions (l, w, pd, ps, sa, sb, sd) by 1e-6
         # - areas (ad, as) by 1e-12
@@ -1149,11 +1222,7 @@ class Mos(GuardedDevice):
             value = getattr(self, name)
             if value is not None:
                 params[name] = value * scale
-        netlister.add(
-            netlister.name_obj(inst, prefix="x"),
-            netlister.portmap(inst, pins),
-            self.model_name,
-            *spice_params(params))
+        return params
 
     @viewgen_noctx
     def layout(self) -> Layout:
@@ -1255,21 +1324,31 @@ class SimOnlyMos(Mos):
 
     def ngspice_netlist(self, netlister, inst):
         netlister.require_netlist_setup(netlist_setup)
+        netlister.add(
+            netlister.name_obj(inst, prefix="x"),
+            netlister.portmap(inst, [inst.symbol[p] for p in self.subckt_pins]),
+            self.model_name,
+            *spice_params(self.spice_params()))
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_card(netlister, inst, "x", [inst.symbol[p] for p in self.subckt_pins],
+            self.model_name, self.spice_params())
+
+    def spice_params(self) -> dict:
         params = {
             'w': self.w * R('1e6'),
             'l': self.l * R('1e6'),
             'nf': self.nf,
         }
         # m on an X card works whether or not the subcircuit declares it.
-        netlister.add(
-            netlister.name_obj(inst, prefix="x"),
-            netlister.portmap(inst, [inst.symbol[p] for p in self.subckt_pins]),
-            self.model_name,
-            *spice_params({k: params[k] for k in self.subckt_params} | {'m': self.m}))
+        return {k: params[k] for k in self.subckt_params} | {'m': self.m}
 
 class MultiDeviceMos(SimOnlyMos):
     """A model of several devices (16 V and 20 V), without a single one to read parameters from."""
     def ngspice_save_params(self):
+        return []
+
+    def vacask_save_params(self):
         return []
 
 @public
@@ -1278,11 +1357,20 @@ class NmosG5v0d16v0(MultiDeviceMos, Nmos):
     model_name = "sky130_fd_pr__nfet_g5v0d16v0"
     min_l = R("0.7u")
 
+    def vacask_netlist(self, netlister, inst):
+        # VACASK warns that it ignores the temperature coefficients of the
+        # drift resistance, a behavioral resistor of the model subcircuit.
+        raise SimulatorUnsupported(f"{type(self).__name__}: results deviate from ngspice by 16%.")
+
 @public
 class PmosG5v0d16v0(MultiDeviceMos, Pmos):
     """16 V PMOS."""
     model_name = "sky130_fd_pr__pfet_g5v0d16v0"
     min_l = R("0.66u")
+
+    def vacask_netlist(self, netlister, inst):
+        raise SimulatorUnsupported(f"{type(self).__name__}: VACASK reads the model's"
+            " level 5.4 (54 for ngspice) as unknown and falls back to BSIM3.")
 
 @public
 class Nmos20v0(MultiDeviceMos, Nmos):
@@ -1349,17 +1437,26 @@ class NmosLatch(SimOnlyMos, Nmos):
     model_name = "sky130_fd_pr__special_nfet_latch"
     subckt_params = ("w", "l")
 
+    def vacask_netlist(self, netlister, inst):
+        raise SimulatorUnsupported(f"{type(self).__name__}: {BSIM3V32_VACASK}")
+
 @public
 class NmosPass(SimOnlyMos, Nmos):
     """SRAM pass NMOS."""
     model_name = "sky130_fd_pr__special_nfet_pass"
     subckt_params = ("w", "l")
 
+    def vacask_netlist(self, netlister, inst):
+        raise SimulatorUnsupported(f"{type(self).__name__}: {BSIM3V32_VACASK}")
+
 @public
 class NmosPassFlash(SimOnlyMos, Nmos):
     """Flash pass NMOS."""
     model_name = "sky130_fd_pr__special_nfet_pass_flash"
     subckt_params = ("w", "l")
+
+    def vacask_netlist(self, netlister, inst):
+        raise SimulatorUnsupported(f"{type(self).__name__}: {BSIM3V32_VACASK}")
 
 @public
 class NmosPassLvt(SimOnlyMos, Nmos):
@@ -1372,6 +1469,9 @@ class PmosPass(SimOnlyMos, Pmos):
     """SRAM pull-up PMOS."""
     model_name = "sky130_fd_pr__special_pfet_pass"
     subckt_params = ("w", "l")
+
+    def vacask_netlist(self, netlister, inst):
+        raise SimulatorUnsupported(f"{type(self).__name__}: {BSIM3V32_VACASK}")
 
 @public
 class PmosMvt(SimOnlyMos, Pmos):
@@ -1470,6 +1570,9 @@ class CapVarHv(Varactor):
             raise ParameterError("sky130.lib.spice has no model of cap_var.")
         super().ngspice_netlist(netlister, inst)
 
+    def vacask_netlist(self, netlister, inst):
+        raise ParameterError("sky130.lib.spice has no model of cap_var.")
+
 @public
 class SonosFet(Nmos):
     """SONOS flash FET (special_sonosfet_star) in a DNWell, magic's generator only draws it."""
@@ -1486,6 +1589,9 @@ class SonosFet(Nmos):
         if not netlister.lvs:
             raise ParameterError("sky130.lib.spice has no SONOS model.")
         super().ngspice_netlist(netlister, inst)
+
+    def vacask_netlist(self, netlister, inst):
+        raise ParameterError("sky130.lib.spice has no SONOS model.")
 
 def layoutgen_tap(cell: Cell, length: R, width: R, nwell: bool):
     layers = SKY130().layers
@@ -1851,6 +1957,12 @@ class Res(GuardedDevice):
             self.model_name,
             *spice_params(self.spice_params()),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        pins = [inst.symbol.p, inst.symbol.n]
+        if self.bulk:
+            pins.append(inst.symbol[self.bulk])
+        vacask_card(netlister, inst, self.spice_prefix, pins, self.model_name, self.spice_params())
 
     def spice_params(self) -> dict:
         # With ".option scale=1.0u" the dimensions are given in um.
@@ -2270,13 +2382,21 @@ class Diode(GuardedDevice):
         if netlister.lvs:
             params = {"a": count * self.w * self.l, "p": count * 2 * (self.w + self.l)}
         else:
-            params = {"area": count * self.w * self.l * R("1e12"), "pj": count * 2 * (self.w + self.l) * R("1e6")}
+            params = self.spice_params()
         netlister.add(
             netlister.name_obj(inst, prefix="D"),
             netlister.portmap(inst, pins),
             self.model_name,
             *spice_params(params),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_card(netlister, inst, "D", [inst.symbol.p, inst.symbol.n], self.model_name,
+            self.spice_params())
+
+    def spice_params(self) -> dict:
+        count = self.nx * self.ny
+        return {"area": count * self.w * self.l * R("1e12"), "pj": count * 2 * (self.w + self.l) * R("1e6")}
 
     @viewgen_noctx
     def layout(self) -> Layout:
@@ -2505,13 +2625,16 @@ class Cmim(SimLeafCell):
             netlister.name_obj(inst, prefix="x"),
             netlister.portmap(inst, pins),
             self.model_name,
-            # mf only scales the model's mismatch, m is ngspice's parallel count.
-            *spice_params({
-                "w": self.w * R("1e6"),
-                "l": self.l * R("1e6"),
-                "m": count,
-                "mf": count,
-            }))
+            *spice_params(self.spice_params()))
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_card(netlister, inst, "x", [inst.symbol.p, inst.symbol.n], self.model_name,
+            self.spice_params())
+
+    def spice_params(self) -> dict:
+        count = self.m * self.nx * self.ny
+        # mf only scales the model's mismatch, m is ngspice's parallel count.
+        return {"w": self.w * R("1e6"), "l": self.l * R("1e6"), "m": count, "mf": count}
 
     @viewgen_noctx
     def layout(self) -> Layout:
@@ -2716,6 +2839,9 @@ class Photodiode(GuardedDevice):
 
     symbol = Diode.symbol
 
+    def vacask_netlist(self, netlister, inst):
+        raise ParameterError("The PDK has no simulation model of the photodiode.")
+
     def ngspice_netlist(self, netlister, inst):
         if not netlister.lvs:
             raise ParameterError("The PDK has no simulation model of the photodiode.")
@@ -2789,6 +2915,13 @@ def spice_include(path: Path):
     def setup(netlister):
         if not netlister.lvs:
             netlister.add(".include", f"\"{path}\"")
+    return setup
+
+@functools.cache
+def vacask_include(path: Path):
+    """VACASK counterpart of spice_include."""
+    def setup(netlister):
+        netlister.add("include", f'"{path}"', "lang=ngspice")
     return setup
 
 def layoutgen_fixed(cell: Cell) -> Layout:
@@ -2870,6 +3003,14 @@ class FixedDevice(SimLeafCell):
         netlister.add(netlister.name_obj(inst, prefix="x"), netlister.portmap(inst, pins), self.model(),
             *spice_params({"m": self.m} if self.m != 1 else {}))
 
+    def vacask_netlist(self, netlister, inst):
+        if not self.pins():
+            raise ParameterError(f"The PDK has no subcircuit of {self.device}.")
+        if self.model_file() is not None:
+            netlister.require_netlist_setup(vacask_include(self.model_file()))
+        vacask_card(netlister, inst, "x", [inst.symbol[self.pin_names.get(p, p)] for p in self.pins()],
+            self.model(), {"m": self.m} if self.m != 1 else {})
+
     @viewgen_noctx
     def layout(self) -> Layout:
         if self.m != 1:
@@ -2897,6 +3038,10 @@ class RfMos(FixedDevice):
     MOS devices. The LVS deck extracts no devices from these cells.
     """
     pin_names = {"drain": "d", "gate": "g", "source": "s", "substrate": "b", "bulk": "b", "psub": "b"}
+
+    def vacask_netlist(self, netlister, inst):
+        raise SimulatorUnsupported(f"{self}: VACASK's ngspice reader fails on the"
+            " parameters of the model files (w=1.65e+06u).")
 
 @public
 class RfNmos(RfMos):
@@ -2926,6 +3071,14 @@ def netlist_setup_npn(netlister):
         if line.startswith("+ dk"):
             netlister.add(".param", line[2:])
 
+def vacask_setup_npn(netlister):
+    """VACASK counterpart of netlist_setup_npn."""
+    npn = {MosCorner.SS: "s", MosCorner.FF: "f"}.get(netlister_corner(netlister).mos, "t")
+    corner = (pdk().pr_spice_dir / f"sky130_fd_pr__npn_05v5__{npn}.corner.spice").read_text()
+    for line in corner.splitlines():
+        if line.startswith("+ dk"):
+            netlister.add("parameters", line[2:])
+
 class Bjt(FixedDevice):
     """Shared base class of the bipolar transistors."""
     lvs_prefix = "Q"
@@ -2946,6 +3099,10 @@ class Npn(Bjt):
     def ngspice_netlist(self, netlister, inst):
         netlister.require_netlist_setup(netlist_setup_npn)
         super().ngspice_netlist(netlister, inst)
+
+    def vacask_netlist(self, netlister, inst):
+        netlister.require_netlist_setup(vacask_setup_npn)
+        super().vacask_netlist(netlister, inst)
 
 @public
 class Pnp(Bjt):
