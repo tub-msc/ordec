@@ -15,6 +15,7 @@ from ..schematic.spice_in import DeviceMapping
 from ..core import *
 from ..schematic import spice_params, Netlister
 from ..sim.ngspice import NgspiceSetup
+from ..sim.batch import SimulatorUnsupported
 from . import base, generic_mos, pdk_dirs
 from .pdk_common import PdkDict, check_dir, check_file, rundir
 from ..layout import makevias, write_gds, flatten
@@ -197,6 +198,63 @@ def netlister_setup_bondpad(netlister):
     if netlister.lvs:
         return
     netlister.add(".include", f"\"{pdk().ngspice_models_dir / 'sg13g2_bondpad.lib'}\"")
+
+def vacask_models_dir() -> Path:
+    """
+    The PDK's models for VACASK (libs.tech/vacask), made by VACASK's
+    converter sg13g2tovc (see docs/ref/simulators.rst); the Nix PDK has
+    them.
+    """
+    root = pdk().root / "libs.tech/vacask"
+    if not root.is_dir():
+        raise FileNotFoundError(f"{root} not found: convert the PDK's models"
+            " for VACASK with VACASK's sg13g2tovc (see docs/ref/simulators.rst).")
+    return root
+
+def vacask_setup(netlister):
+    """VACASK counterpart of netlister_setup."""
+    corner = netlister_corner(netlister)
+    root = vacask_models_dir()
+    # For the load directives of the model files.
+    netlister.require_module_path(root / "osdi")
+    models = root / "models"
+    netlister.add("include", f'"{models / "sg13g2_vacask_common.lib"}"')
+    netlister.add("include", f'"{models / "cornerMOSlv.lib"}"', f"section=mos_{corner.mos.value}")
+    netlister.add("include", f'"{models / "cornerRES.lib"}"', f"section=res_{corner.res.value}")
+    netlister.add("include", f'"{models / "cornerCAP.lib"}"', f"section=cap_{corner.cap.value}")
+    netlister.add_control("options tnom=28")
+
+def vacask_setup_mos_hv(netlister):
+    models = vacask_models_dir() / "models"
+    netlister.add("include", f'"{models / "cornerMOShv.lib"}"',
+        f"section=mos_{netlister_corner(netlister).mos.value}")
+
+def vacask_setup_hbt(netlister):
+    models = vacask_models_dir() / "models"
+    netlister.add("include", f'"{models / "cornerHBT.lib"}"',
+        f"section=hbt_{netlister_corner(netlister).hbt.value}")
+
+def vacask_setup_dio(netlister):
+    models = vacask_models_dir() / "models"
+    netlister.add("include", f'"{models / "cornerDIO.lib"}"',
+        f"section=dio_{netlister_corner(netlister).dio.value}")
+
+def vacask_setup_bondpad(netlister):
+    netlister.add("include", f'"{vacask_models_dir() / "models/sg13g2_bondpad.lib"}"')
+
+def vacask_device(netlister, inst, pins: list, model: str, params: dict, *setups):
+    """
+    Adds an instance of the model subcircuit model to a VACASK netlist,
+    with the model libraries it needs (vacask_setup and setups). The
+    converted models have lowercase parameter names.
+    """
+    for setup in (vacask_setup, *setups):
+        netlister.require_netlist_setup(setup)
+    netlister.add(
+        netlister.name_obj(inst, prefix="x"),
+        netlister.terminals(inst, pins),
+        model,
+        *spice_params({name.lower(): value for name, value in params.items()}))
 
 @dataclass(frozen=True)
 class ViaRule:
@@ -811,6 +869,19 @@ class Mos(SimLeafCell):
             netlister.portmap(inst, pins),
             model,
             *spice_params(params))
+
+    def vacask_save_params(self):
+        return self.ngspice_save_params()
+
+    def vacask_internal_device(self):
+        return self.ngspice_internal_device()
+
+    def vacask_netlist(self, netlister, inst):
+        params = {'l': self.l, 'w': self.w, 'm': self.m, 'ng': self.ng}
+        if self.rf_model:
+            params['rfmode'] = 1
+        vacask_device(netlister, inst, [inst.symbol.d, inst.symbol.g, inst.symbol.s, inst.symbol.b],
+            self.model_name, params, *([vacask_setup_mos_hv] if self.hv else []))
 
 @public
 class Nmos(Mos):
@@ -1473,6 +1544,10 @@ class Tap1(SimLeafCell):
             *spice_params(params),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        vacask_device(netlister, inst, [inst.symbol.tie, inst.symbol[self.bulk]],
+            self.model_name, {"R": self.resistance(), "w": self.w, "l": self.l})
+
     @classmethod
     def discoverable_instances(cls):
         return [cls(l=R("0.78u"), w=R("0.78u"))]
@@ -1911,6 +1986,9 @@ class Res(SimLeafCell):
             *spice_params(params),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        vacask_device(netlister, inst, [inst.symbol.p, inst.symbol.n, inst.symbol.sub],
+            self.model_name, {"w": self.w, "l": self.l, "m": self.m, "b": self.b, "ps": self.ps})
 
 @public
 class Rsil(Res):
@@ -2033,6 +2111,12 @@ class Cmim(SimLeafCell):
             *spice_params(params),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        params = {"w": self.w, "l": self.l, "m": self.m}
+        if self.ic is not None:
+            params["ic"] = self.ic
+        vacask_device(netlister, inst, [inst.symbol.p, inst.symbol.n], "cap_cmim", params)
+
     @viewgen_noctx
     def layout(self) -> Layout:
         return layoutgen_cmim(self)
@@ -2141,6 +2225,10 @@ class Rfcmim(SimLeafCell):
             "rfcmim" if netlister.lvs else "cap_rfcmim",
             *spice_params({"w": self.w, "l": self.l, "wfeed": self.wfeed}),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_device(netlister, inst, [inst.symbol.p, inst.symbol.n, inst.symbol.sub],
+            "cap_rfcmim", {"w": self.w, "l": self.l, "wfeed": self.wfeed})
 
     @viewgen_noctx
     def layout(self) -> Layout:
@@ -2299,6 +2387,10 @@ class Svaricap(SimLeafCell):
             *spice_params({"w": self.w, "l": self.l, "Nx": self.nx}),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        raise SimulatorUnsupported(f"{self}: the converted varicap model has a"
+            " voltage-dependent resistance, which VACASK does not support.")
+
     @viewgen_noctx
     def layout(self) -> Layout:
         return layoutgen_svaricap(self)
@@ -2340,6 +2432,9 @@ class Cpara(SimLeafCell):
             *spice_params({"C": self.c}),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        vacask_device(netlister, inst, [inst.symbol.p, inst.symbol.n], "cparasitic", {"C": self.c})
+
     @classmethod
     def discoverable_instances(cls):
         return [cls(c=R("10f"))]
@@ -2372,6 +2467,14 @@ class Rpara(SimLeafCell):
             "Rparasitic",
             *spice_params(params),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        params = {"R": self.r}
+        if self.tc1 is not None:
+            params["TC1"] = self.tc1
+        if self.tc2 is not None:
+            params["TC2"] = self.tc2
+        vacask_device(netlister, inst, [inst.symbol.p, inst.symbol.n], "Rparasitic", params)
 
     @classmethod
     def discoverable_instances(cls):
@@ -2531,6 +2634,10 @@ class Bondpad(SimLeafCell):
             "bondpad",
             *spice_params({"size": self.size, "shape": self.shape, "padtype": self.padtype}),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_device(netlister, inst, [inst.symbol.pad], "bondpad",
+            {"size": self.size, "shape": self.shape, "padtype": self.padtype}, vacask_setup_bondpad)
 
     @viewgen_noctx
     def layout(self) -> Layout:
@@ -2828,6 +2935,14 @@ class Npn(SimLeafCell):
             model,
             *spice_params(self.netlist_params(netlister.lvs)),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        pins = [inst.symbol.c, inst.symbol.b, inst.symbol.e, inst.symbol.sub]
+        model = self.model_name
+        if self.thermal:
+            pins.append(inst.symbol.t)
+            model += "_5t"
+        vacask_device(netlister, inst, pins, model, self.netlist_params(False), vacask_setup_hbt)
 
     @classmethod
     def discoverable_instances(cls):
@@ -3149,6 +3264,14 @@ class PnpMPA(SimLeafCell):
             *spice_params({"a": self.w * self.l, "p": 2 * (self.w + self.l), "m": self.m}),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        # The converted pnpMPA subcircuit has no multiplier parameter (m or
+        # $mfactor).
+        if self.m != 1:
+            raise SimulatorUnsupported(f"{self}: m > 1 is not supported by VACASK.")
+        vacask_device(netlister, inst, [inst.symbol.c, inst.symbol.b, inst.symbol.e], "pnpMPA",
+            {"a": self.w * self.l, "p": 2 * (self.w + self.l)}, vacask_setup_hbt)
+
     @viewgen_noctx
     def layout(self) -> Layout:
         return layoutgen_pnpmpa(self)
@@ -3304,6 +3427,10 @@ class Isolbox(SimLeafCell):
             *spice_params({"l": self.l, "w": self.w}),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        vacask_device(netlister, inst, [inst.symbol.isosub, inst.symbol.nw, inst.symbol.sub],
+            "isolbox", {"l": self.l, "w": self.w}, vacask_setup_dio)
+
     @viewgen_noctx
     def layout(self) -> Layout:
         return layoutgen_isolbox(self)
@@ -3355,6 +3482,10 @@ class Diode(SimLeafCell):
             self.model_name,
             *spice_params(self.netlist_params(netlister.lvs)),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_device(netlister, inst, [inst.symbol[p] for p in self.netlist_pins],
+            self.model_name, self.netlist_params(False), vacask_setup_dio)
 
     @classmethod
     def discoverable_instances(cls):
