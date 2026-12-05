@@ -308,12 +308,15 @@ class Vacask:
         args = [f"step={tstep.compat_str()}", f"stop={tstop.compat_str()}"]
         if tstart != 0:
             args.append(f"start={tstart.compat_str()}")
-        if tmax is not None:
-            args.append(f"maxstep={tmax.compat_str()}")
+        # ngspice's default for the maximum step, which keeps the meaning of
+        # tstep (and the accuracy of the results) the same.
+        if tmax is None:
+            tmax = min(tstep, (tstop - tstart) / 50)
+        args.append(f"maxstep={tmax.compat_str()}")
         if uic:
             args.append('icmode="uic"')
             if netlister.ics:
-                args.append(f"ic=[{'; '.join(netlister.ics)}]")
+                args.append(f"ic={{{', '.join(netlister.ics)}}}")
         netlister.add_control("analysis sim tran", *args)
         self.scale_quantity = Quantity.TIME
 
