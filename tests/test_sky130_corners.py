@@ -6,29 +6,12 @@ from textwrap import dedent
 
 from ordec.core import *
 from ordec.extlibrary import ExtLibrary
-from ordec.lib import sky130, Gnd, Vdc
-
-
-class Tb(Cell):
-    """One device of each corner library (MOS, resistor, capacitor) on a 1 V source."""
-    @viewgen_noctx
-    def schematic(self):
-        s = Schematic(cell=self)
-        s.vdd = Net()
-        s.vss = Net()
-        s.i_gnd = SchemInstance(Gnd().symbol.portmap(p=s.vss), pos=Vec2R(0, -1))
-        s.i_vdc = SchemInstance(Vdc(dc=1).symbol.portmap(n=s.vss, p=s.vdd), pos=Vec2R(0, 5))
-        nmos = sky130.Nmos(w="1u", l="150n").symbol
-        s.m = SchemInstance(nmos.portmap(d=s.vdd, g=s.vdd, s=s.vss, b=s.vss), pos=Vec2R(12, 5))
-        s.r = SchemInstance(sky130.Rpoly(l="2u", w="1u").symbol.portmap(p=s.vdd, n=s.vss), pos=Vec2R(24, 5))
-        s.c = SchemInstance(sky130.Cmim(l="5u", w="5u").symbol.portmap(p=s.vdd, n=s.vss), pos=Vec2R(36, 5))
-        s.auto_wire()
-        s.check(add_conn_points=True, add_terminal_taps=True)
-        return s
+from ordec.lib import sky130
+from .lib.devices import Sky130CornerTb
 
 
 def current(corner) -> float:
-    h = SimHierarchy.from_schematic(Tb().schematic)
+    h = SimHierarchy.from_schematic(Sky130CornerTb().schematic)
     h.simulate(corner=corner).op()
     return abs(float(h.i_vdc.p.current[0]))
 
@@ -42,14 +25,14 @@ def test_corners():
 
 
 def test_netlist_corner():
-    h = SimHierarchy.from_schematic(Tb().schematic)
+    h = SimHierarchy.from_schematic(Sky130CornerTb().schematic)
     nl = h.simulate(corner=sky130.Corner(mos="sf", res="high", cap="low")).netlister.out()
     assert "corners/sf.spice" in nl and "r+c/res_high__cap_low.spice" in nl
     assert "corners/leak.spice" in h.simulate(corner=sky130.Corner(mos="leak")).netlister.out()
     with pytest.raises(ValueError):
         sky130.Corner(res="high")
     with pytest.raises(TypeError, match="sky130.Corner"):
-        SimHierarchy.from_schematic(Tb().schematic).simulate(corner="ss").op()
+        SimHierarchy.from_schematic(Sky130CornerTb().schematic).simulate(corner="ss").op()
 
 
 def test_read_spice_device_map(tmp_path):
