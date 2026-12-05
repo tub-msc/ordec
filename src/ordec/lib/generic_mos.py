@@ -6,19 +6,28 @@ from public import public
 from ..core import *
 from ..schematic import spice_params
  
+VT0 = 0.4
+COMMON_ARGS = [
+    'KP=2.0e-5', # Transconductance parameter
+    'LAMBDA=0.0', # Channel length modulation parameter
+    'PHI=0.6', # Surface potential
+    'GAMMA=0.0', # Bulk threshold parameter
+    'TOX=10e-9', # Gate oxide thickness (enables Cgs/Cgd)
+    'CBD=10e-15', # Bulk-drain junction capacitance
+    'CBS=10e-15', # Bulk-source junction capacitance
+]
+
 def setup_generic_mos(netlister):
-    vt0 = 0.4
-    common_args = [
-        'KP=2.0e-5', # Transconductance parameter
-        'LAMBDA=0.0', # Channel length modulation parameter
-        'PHI=0.6', # Surface potential
-        'GAMMA=0.0', # Bulk threshold parameter
-        'TOX=10e-9', # Gate oxide thickness (enables Cgs/Cgd)
-        'CBD=10e-15', # Bulk-drain junction capacitance
-        'CBS=10e-15', # Bulk-source junction capacitance
-    ]
-    netlister.add('.model', 'nmosgeneric', 'NMOS', 'level=1', f'VTO={vt0}', *common_args)
-    netlister.add('.model', 'pmosgeneric', 'PMOS', 'level=1', f'VTO={-vt0}', *common_args)
+    netlister.add('.model', 'nmosgeneric', 'NMOS', 'level=1', f'VTO={VT0}', *COMMON_ARGS)
+    netlister.add('.model', 'pmosgeneric', 'PMOS', 'level=1', f'VTO={-VT0}', *COMMON_ARGS)
+
+def setup_generic_mos_vacask(netlister):
+    """The models of setup_generic_mos for VACASK: its SPICE level 1 MOSFET
+    (sp_mos1) takes the same parameters, lowercase."""
+    common_args = [arg.lower() for arg in COMMON_ARGS]
+    netlister.require_load("spice/mos1.osdi")
+    netlister.require_model('nmosgeneric', 'sp_mos1', 'type=1', f'vto={VT0}', *common_args)
+    netlister.require_model('pmosgeneric', 'sp_mos1', 'type=-1', f'vto={-VT0}', *common_args)
 
 class Mos(SimLeafCell):
     """
@@ -38,6 +47,25 @@ class Mos(SimLeafCell):
         netlister.add(
             netlister.name_obj(inst, prefix="m"),
             netlister.portmap(inst, pins),
+            self.model_name,
+            *spice_params({
+                'l': self.l,
+                'w': self.w,
+            }))
+
+    def vacask_current_pins(self):
+        # Output variables of sp_mos1 (positive into the terminal).
+        return {"i_d": "d", "i_s": "s", "i_g": "g", "i_b": "b"}
+
+    def vacask_save_params(self):
+        return ["gm", "gds", "vdsat"]
+
+    def vacask_netlist(self, netlister, inst):
+        netlister.require_netlist_setup(setup_generic_mos_vacask)
+        pins = [inst.symbol.d, inst.symbol.g, inst.symbol.s, inst.symbol.b]
+        netlister.add(
+            netlister.name_obj(inst, prefix="m"),
+            netlister.terminals(inst, pins),
             self.model_name,
             *spice_params({
                 'l': self.l,
