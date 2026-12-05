@@ -7,7 +7,7 @@ import subprocess
 from textwrap import dedent
 
 from ordec.sim.ngspice import ngspice_batch, NgspiceError, _ngspice_executable
-from ordec.sim.simulator import parse_signal_name
+from ordec.sim.ngspice import parse_signal_name
 
 
 def test_parse_signal_name():
@@ -113,7 +113,7 @@ import threading
 import time
 from ordec.core import R
 from ordec.core.genrun import GenRun, GenCancelled
-from ordec.sim.ngspice import RawfileMonitor, format_time
+from ordec.sim.batch import RawfileMonitor, format_time
 
 
 @pytest.mark.parametrize("t, expected", [
