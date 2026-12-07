@@ -128,6 +128,7 @@ class SKY130(Cell):
         s = LayerStack(cell=self)
 
         s.unit = R('1n')
+        s.manufacturing_grid = 5
 
         def layer(layer, data_type):
             return s % Layer(gdslayer_shapes=GdsLayer(layer=layer, data_type=data_type))
@@ -264,7 +265,9 @@ class SKY130(Cell):
 
         route_id = 0
 
-        def addmetal(layer, route_width, route_ext, route_via, route_pad, space, area):
+        # track is the (pitch, offset) of the routing tracks in the tech LEF
+        # of sky130_fd_sc_hd (sky130_fd_sc_hd__nom.tlef).
+        def addmetal(layer, route_width, route_ext, route_via, route_pad, space, area, track):
             nonlocal route_id
             rs % RoutingSpecLayer(
                 layer=layer,
@@ -275,6 +278,8 @@ class SKY130(Cell):
                 route_via_height=route_via[1],
                 route_pad_width=route_pad[0],
                 route_pad_height=route_pad[1],
+                route_pitch=track[0],
+                route_offset=track[1],
                 route_wire_space=space,
                 route_min_area=area,
             )
@@ -296,25 +301,31 @@ class SKY130(Cell):
             route_id += 1
 
         # li1 encloses mcon by 0, so the wire end just covers the cut.
-        addmetal(layers.li1, 170, 85, (330, 170), (170, 170), space=170, area=56100) # li.3, li.6
+        addmetal(layers.li1, 170, 85, (330, 170), (170, 170), space=170, area=56100, # li.3, li.6
+            track=(460, 230))
         addvia(layers.mcon, (170, 170), space=190, # ct.2
             enc_bottom=0, endcap_bottom=0, enc_top=30, endcap_top=60) # m1.4, m1.5
-        addmetal(layers.met1, 170, 160, (330, 270), (260, 260), space=140, area=83000) # m1.2, m1.6
+        addmetal(layers.met1, 170, 160, (330, 270), (260, 260), space=140, area=83000, # m1.2, m1.6
+            track=(340, 170))
         addvia(layers.via, (150, 150), space=170, # via.2
             enc_bottom=55, endcap_bottom=85, enc_top=55, endcap_top=85) # via.4a, via.5a, m2.4, m2.5
         # The 170 wire is narrower than via2's cut, so it cannot supply the 85
         # endcap (via2.5). The met2 run-in pad does, in x for all wire directions.
-        addmetal(layers.met2, 170, 200, (370, 300), (370, 280), space=140, area=67600) # m2.2, m2.6
+        addmetal(layers.met2, 170, 200, (370, 300), (370, 280), space=140, area=67600, # m2.2, m2.6
+            track=(460, 230))
         addvia(layers.via2, (200, 200), space=200, # via2.2
             enc_bottom=40, endcap_bottom=85, enc_top=65, endcap_top=65) # via2.4, via2.5, m3.4
-        addmetal(layers.met3, 300, 200, (500, 500), (330, 330), space=300, area=240000) # m3.2, m3.6
+        addmetal(layers.met3, 300, 200, (500, 500), (330, 330), space=300, area=240000, # m3.2, m3.6
+            track=(680, 340))
         addvia(layers.via3, (200, 200), space=200, # via3.2
             enc_bottom=60, endcap_bottom=90, enc_top=65, endcap_top=65) # via3.4, via3.5, m4.3
         # via4's enclosure sets the met4 pad on both ends of a stack.
-        addmetal(layers.met4, 300, 200, (1180, 1180), (1180, 1180), space=300, area=240000) # m4.2, m4.4a
+        addmetal(layers.met4, 300, 200, (1180, 1180), (1180, 1180), space=300, area=240000, # m4.2, m4.4a
+            track=(920, 460))
         addvia(layers.via4, (800, 800), space=800, # via4.2
             enc_bottom=190, endcap_bottom=190, enc_top=310, endcap_top=310) # via4.4, m5.3
-        addmetal(layers.met5, 1600, 800, (2000, 2000), (1600, 1600), space=1600, area=4000000) # m5.2, m5.4
+        addmetal(layers.met5, 1600, 800, (2000, 2000), (1600, 1600), space=1600, area=4000000, # m5.2, m5.4
+            track=(3400, 1700))
 
         return rs
 

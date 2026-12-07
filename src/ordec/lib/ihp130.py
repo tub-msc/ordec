@@ -236,6 +236,7 @@ class SG13G2(Cell):
         s = LayerStack(cell=self)
 
         s.unit = R('1n')
+        s.manufacturing_grid = 5
 
         # Frontend layers
         # ---------------
@@ -450,8 +451,10 @@ class SG13G2(Cell):
         # enclosure (V1.c1 etc., 50nm) comes from the wire running into the
         # pad, so a pad this size widens a 200nm wire by just 5nm per side.
         pad = via1.size + 2*via1.enc_bottom
-        # space and area are Mn.b and Mn.d.
-        def addmetal(layer, route_width=200, route_ext=100+50, route_via=(480,300),
+        # track is the (pitch, offset) of the routing tracks in the
+        # standard cells' tech LEF (sg13g2_tech.lef). space and area are Mn.b
+        # and Mn.d.
+        def addmetal(layer, track, route_width=200, route_ext=100+50, route_via=(480,300),
             route_pad=(pad, pad), space=210, area=144000):
             nonlocal route_id
             rs % RoutingSpecLayer(
@@ -463,6 +466,8 @@ class SG13G2(Cell):
                 route_via_height=route_via[1],
                 route_pad_width=route_pad[0],
                 route_pad_height=route_pad[1],
+                route_pitch=track[0],
+                route_offset=track[1],
                 route_wire_space=space,
                 route_min_area=area,
             )
@@ -483,24 +488,25 @@ class SG13G2(Cell):
             )
             route_id += 1
 
-        addmetal(layers.Metal1, space=180, area=90000) # M1.b, M1.d
+        addmetal(layers.Metal1, (420, 0), space=180, area=90000) # M1.b, M1.d
         addvia(layers.Via1, via1)
-        addmetal(layers.Metal2)
+        addmetal(layers.Metal2, (480, 0))
         addvia(layers.Via2, VIA_RULES["SG13G2_VIA_M2_M3"])
-        addmetal(layers.Metal3)
+        addmetal(layers.Metal3, (420, 0))
         addvia(layers.Via3, VIA_RULES["SG13G2_VIA_M3_M4"])
-        addmetal(layers.Metal4)
+        addmetal(layers.Metal4, (480, 0))
         addvia(layers.Via4, VIA_RULES["SG13G2_VIA_M4_M5"])
         m5_pad = topvia1.size + 2*topvia1.enc_bottom
-        addmetal(layers.Metal5, route_via=(m5_pad, m5_pad), route_pad=(m5_pad, m5_pad))
+        addmetal(layers.Metal5, (420, 0), route_via=(m5_pad, m5_pad), route_pad=(m5_pad, m5_pad))
         addvia(layers.TopVia1, topvia1)
         tm1_via = topvia2.size + 2*topvia2.enc_bottom
-        addmetal(layers.TopMetal1, route_width=topvia1.min_top, route_via=(tm1_via, tm1_via),
-            route_pad=(topvia1.min_top, topvia1.min_top), space=1640, area=None) # TM1.b
+        addmetal(layers.TopMetal1, (3280, 1640), route_width=topvia1.min_top,
+            route_via=(tm1_via, tm1_via), route_pad=(topvia1.min_top, topvia1.min_top),
+            space=1640, area=None) # TM1.b
         addvia(layers.TopVia2, topvia2)
         tm2 = topvia2.min_top
-        addmetal(layers.TopMetal2, route_width=tm2, route_via=(tm2, tm2), route_pad=(tm2, tm2),
-            space=2000, area=None) # TM2.b
+        addmetal(layers.TopMetal2, (4000, 2000), route_width=tm2, route_via=(tm2, tm2),
+            route_pad=(tm2, tm2), space=2000, area=None) # TM2.b
 
         return rs
 

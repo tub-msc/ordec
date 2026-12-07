@@ -45,6 +45,8 @@ class LayerStack(SubgraphRoot):
     wire_id = WIRE_DOMAIN | 1
     cell = LiveRef(Cell)
     unit = Attr(R)
+    #: The layout quantum, in units.
+    manufacturing_grid = Attr(int)
 
 @public
 class Layer(NonLeafNode):
@@ -113,6 +115,11 @@ class RoutingSpecLayer(Node):
 
     route_wire_width = Attr(int)
     route_wire_ext = Attr(int)
+
+    #: Routing tracks of a metal: their pitch and the offset of the first
+    #: track from the origin, both across the metal's routing direction.
+    route_pitch = Attr(int)
+    route_offset = Attr(int)
 
     #: Design rules of a metal: minimum spacing and minimum area.
     route_wire_space = Attr(int)
