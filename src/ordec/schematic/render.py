@@ -3,6 +3,7 @@
 
 import xml.etree.ElementTree as ET
 import math
+import collections
 from contextlib import contextmanager
 from ..core import *
 from enum import Enum
@@ -114,6 +115,79 @@ def annotation_extent(s: Symbol, trans: TD4R, inst: SchemInstance|None) -> Rect4
     anchor, halign, wrap = annotation_anchor(s, trans, inst)
     rows = annotation_rows(lines, wrap)
     return Renderer.label_rect(anchor, max(annotation_row_chars(row) for row in rows), len(rows), halign=halign, space=0)
+
+def symbol_areas(s: Symbol) -> list[str]:
+    """
+    Returns the areas enclosed by the drawing of symbol s as SVG paths: closed
+    polygonal chains, full circles and outlines of open chains and arcs that
+    meet end to end (e.g. the body of an AND gate). The web UI fills them to
+    highlight instances (see mark in web/src/view/svg.js).
+    """
+    areas = []
+    # The end points of the open pieces, merged where they meet, i.e. are
+    # closer than 0.01: arc end points are floats computed from angles, so
+    # they meet only up to rounding, and gaps this small do not show.
+    points = []
+    def point(xy):
+        for i, p in enumerate(points):
+            if math.dist(p, xy) < 0.01:
+                return i
+        points.append(xy)
+        return len(points) - 1
+    # Open pieces as (start point, end point, path commands from start to
+    # end, path commands from end to start).
+    pieces = []
+    for poly in s.all(SymbolPoly):
+        vertices = poly.vertices()
+        if vertices[0] == vertices[-1]:
+            areas.append(poly.svg_path())
+            continue
+        v = [p.tofloat() for p in vertices]
+        pieces.append((point(v[0]), point(v[-1]),
+            ' '.join(f'L{x} {y}' for x, y in v[1:]),
+            ' '.join(f'L{x} {y}' for x, y in v[-2::-1])))
+    for arc in s.all(SymbolArc):
+        if arc.angle_start == 0 and arc.angle_end == 1:
+            areas.append(arc.svg_path())
+            continue
+        cx, cy = arc.pos.tofloat()
+        r = float(arc.radius)
+        (ax, ay), (bx, by) = [(cx + r*math.cos(2*math.pi*a), cy + r*math.sin(2*math.pi*a))
+            for a in (arc.angle_start, arc.angle_end)]
+        large = int(arc.angle_end - arc.angle_start > R(1, 2))
+        pieces.append((point((ax, ay)), point((bx, by)),
+            f'A{r} {r} 0 {large} 1 {bx} {by}',
+            f'A{r} {r} 0 {large} 0 {ax} {ay}'))
+    # Peel off pieces with a loose end (e.g. the leads attached to an
+    # outline), until only outlines remain.
+    while True:
+        degree = collections.Counter(p for start, end, *_ in pieces for p in (start, end))
+        outlines = [piece for piece in pieces if degree[piece[0]] > 1 and degree[piece[1]] > 1]
+        if len(outlines) == len(pieces):
+            break
+        pieces = outlines
+    # Walk along each outline back to its start. Where outlines branch
+    # (e.g. a box with a divider), a walk takes pieces that border another
+    # area too, so that the walk around the other area ends elsewhere: such
+    # areas are left out.
+    while pieces:
+        start, end, forward, _ = pieces.pop(0)
+        x, y = points[start]
+        d = [f'M{x} {y}', forward]
+        while end != start:
+            piece = next((piece for piece in pieces if end in piece[:2]), None)
+            if piece is None:
+                break
+            pieces.remove(piece)
+            if piece[0] == end:
+                d.append(piece[2])
+                end = piece[1]
+            else:
+                d.append(piece[3])
+                end = piece[0]
+        else:
+            areas.append(' '.join(d) + ' Z')
+    return areas
 
 class Renderer:
     """
@@ -459,6 +533,8 @@ class SchematicRenderer(Renderer):
         # Names of the nets and instances by nid: what the selection of the
         # web UI offers (see web/src/view/svg.js).
         self.selectable = {}
+        # symbol_areas by symbol (see draw_symbol).
+        self.symbol_areas = {}
         return super().__init__(include_nids=include_nids, enable_css=enable_css)
 
     def webdata(self):
@@ -580,6 +656,18 @@ class SchematicRenderer(Renderer):
             p = ET.SubElement(self.cur_group, 'path', d=arc.svg_path(),
                 transform=trans.svg_transform())
             p.attrib['class'] = 'symbolPoly'
+
+        # The areas enclosed by the drawing are not drawn (fill attribute,
+        # in case the css is missing), but filled by the selection highlight
+        # of the web UI (see mark in svg.js). All instances of a symbol have
+        # the same areas.
+        if inst is not None and self.include_nids:
+            if s not in self.symbol_areas:
+                self.symbol_areas[s] = symbol_areas(s)
+            for area in self.symbol_areas[s]:
+                p = ET.SubElement(self.cur_group, 'path', d=area,
+                    transform=trans.svg_transform(), fill='none')
+                p.attrib['class'] = 'symbolArea'
 
         for pin in s.all(Pin):
             self.draw_pin(pin, trans)

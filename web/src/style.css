@@ -1747,6 +1747,10 @@ body.theme-dark .schem-crossing-select option {
     stroke-linecap: round;
     stroke-linejoin: round;
 }
+.schematic .markHalo > .area {
+    fill: color-mix(in srgb, var(--mark-color) 35%, var(--color-bg));
+    stroke: none;
+}
 .schematic :is(.schemWire, .tapPoint):is(.markHover, .markLvs) {
     stroke: var(--mark-color);
     stroke-width: 0.15;

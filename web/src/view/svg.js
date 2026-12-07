@@ -587,13 +587,15 @@ export class SvgView extends View {
         for (const el of elements) {
             el.classList.add(cls);
             // The halo follows the current shape of the wires (crossings).
-            // Ports and instances (groups) get it for their arrow and lines;
-            // junctions and labels get none, as it would only add clutter.
-            const shapes = el.matches('g') ? el.querySelectorAll('.portArrow, .symbolPoly') : [el];
+            // Ports and instances (groups) get it for their arrow and lines,
+            // instances also for the areas their lines enclose (symbolArea,
+            // filled, see render.py); junctions and labels get none, as it
+            // would only add clutter.
+            const shapes = el.matches('g') ? el.querySelectorAll('.portArrow, .symbolPoly, .symbolArea') : [el];
             for (const shape of shapes) {
                 if (!shape.matches('text, .connPoint')) {
                     const shapeHalo = shape.cloneNode();
-                    shapeHalo.removeAttribute('class');
+                    shapeHalo.setAttribute('class', shape.matches('.symbolArea') ? 'area' : '');
                     delete shapeHalo.dataset.nid;
                     halo.append(shapeHalo);
                 }

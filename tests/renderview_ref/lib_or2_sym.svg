@@ -7,9 +7,9 @@
     <path d="M4.0 2.5 L5.0 2.5" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
     <path d="M1.0 3.75 L1.95 3.75" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
     <path d="M1.0 1.25 L1.95 1.25" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
-    <path d="M-1.02 2.5 m2.0657808648094647 -1.2216993978008912 a 2.4 2.4 0 0 1 0.0 2.4433987956017824" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
-    <path d="M1.95 1.35 m2.1031360321052723 1.1562088178441168 a 2.4 2.4 0 0 1 -2.1031360321052723 1.2437911821558831" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
-    <path d="M1.95 3.65 m1.4695761589768238e-16 -2.4 a 2.4 2.4 0 0 1 2.1031360321052723 1.2437911821558831" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
+    <path d="M-1.0487801248547877 2.5 m2.0487801248547877 -1.25 a 2.4 2.4 0 0 1 0.0 2.5" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
+    <path d="M1.95 1.35 m2.1065374432940898 1.1499999999999997 a 2.4 2.4 0 0 1 -2.1065374432940898 1.2500000000000002" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
+    <path d="M1.95 3.65 m1.4695761589768238e-16 -2.4 a 2.4 2.4 0 0 1 2.1065374432940898 1.2500000000000002" transform="matrix(1 0 0 1 0.0 0.0)" class="symbolPoly" />
     <path d="M0 0 L0.2 -0.2 L0.2 -0.2 L0 -0.4 L-0.2 -0.2 L-0.2 -0.2 Z" transform="matrix(-1 0 0 -1 2.5 4.8)" class="pinArrow" />
     <text transform="matrix(0 0.045 0.045 0 2.375 4.875)" dominant-baseline="ideographic" text-anchor="end" class="pinLabel">vdd</text>
     <path d="M0 0 L0.2 -0.2 L0.2 -0.2 L0 -0.4 L-0.2 -0.2 L-0.2 -0.2 Z" transform="matrix(1 0 0 1 2.5 0.2)" class="pinArrow" />
