@@ -9,14 +9,13 @@ from ordec.core import *
 from ordec.extlibrary import ExtLibrary
 from ordec.lib import ihp130
 from ordec.lib.base import Vpulse, Vdc, Gnd, NoConn
-from ordec.layout.pnr import lef_pin_rects, place_and_route
+from ordec.layout.pnr import fill_rows, place_rows, route, stripes
 
+layers = ihp130.SG13G2().layers
 stdcells = ExtLibrary()
-stdcells.read_lef(ihp130.pdk().stdcell_lef)
-stdcells.read_gds(ihp130.pdk().stdcell_gds, ihp130.SG13G2().layers)
+stdcells.read_lef(ihp130.pdk().stdcell_lef, layers)
+stdcells.read_gds(ihp130.pdk().stdcell_gds, layers)
 stdcells.read_spice(ihp130.pdk().stdcell_spice, device_map=ihp130.device_map)
-
-pin_rects = lef_pin_rects(ihp130.pdk().stdcell_lef, "Metal1")
 
 Xor = stdcells["sg13g2_xor2_1"]
 And = stdcells["sg13g2_and2_1"]
@@ -86,9 +85,12 @@ cell RippleAdder:
                 .VDD -- vdd; .VSS -- vss
 
     viewgen layout(self) -> Layout:
-        place_and_route(self.schematic, ., grid=ihp130.grid,
-            routing_spec=ihp130.SG13G2().default_routing_spec,
-            pin_rects=pin_rects)
+        spec = ihp130.SG13G2().default_routing_spec
+        place_rows(self.schematic, ., spec)
+        stripes(self.schematic, ., spec, layers.TopMetal1, 2200, 75600)
+        stripes(self.schematic, ., spec, layers.TopMetal2, 2200, 75600)
+        fill_rows(., [stdcells[f"sg13g2_fill_{n}"] for n in (1, 2, 4, 8)])
+        route(self.schematic, ., spec)
 
     @viewgen(auto_refresh=False)
     viewgen drc(self) -> DrcReport:

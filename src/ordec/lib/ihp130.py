@@ -21,7 +21,6 @@ from ..layout import makevias, write_gds, flatten
 from ..layout.style import read_layout_style
 from ..extlibrary import ExtLibrary
 from ..layout import klayout
-from ..layout.pnr import GridConfig
 
 @functools.cache
 def pdk() -> PdkDict:
@@ -3795,39 +3794,3 @@ def run_lvs(layout: Layout, symbol: Symbol, use_tempdir: bool=True) -> LvsReport
         log = (cwd / "out.log").read_text()
 
         return klayout.parse_lvsdb(cwd / 'out.lvsdb', layout, schematic, directory)
-
-# The sg13g2 routing-grid and emitted-geometry profile the P&R engine works
-# from. Track pitches and row height come from the tech LEF; the wire, via,
-# landing, strap and rail dimensions and the manufacturing grid come from the
-# sign-off DRC rules. Frozen, so the engine derives its per-floorplan variants
-# with dataclasses.replace rather than mutating it.
-via1 = VIA_RULES["SG13G2_VIA_M1_M2"]   # the grid's via
-public(grid = GridConfig(
-    # Routing grid (sg13g2 tech LEF):
-    x_pitch=480,
-    y_pitch=420,
-    row_height=3780,
-    tracks_per_row=9,
-    via_half=via1.size // 2,
-    encl=via1.enc_bottom,
-    encl_endcap=via1.endcap_bottom,
-    manufacturing_grid=5, # sg13g2 layout quantum (MANUFACTURINGGRID)
-    # Supply naming (sg13g2 stdcell library pins + ORDeC net conventions):
-    vdd_pin="VDD",
-    vss_pin="VSS",
-    vdd_net="vdd",
-    vss_net="vss",
-    # Emitted geometry (sg13g2 sign-off DRC rules):
-    wire_width=210,       # Mn min width
-    wire_ext=via1.size // 2 + 55,  # via half + 55 endcap (Mn.c1 / V*.c1)
-    strap_half_w=105,     # wire_width / 2
-    land_half_h=345,      # 690 nm landing -> Mn min area
-    m1_land_half_h=via1.size // 2 + via1.endcap_bottom,  # Metal1 endcap landing under a Via1 (V1.c1)
-    min_area_tracks=2,    # 2 * pitch * 210 nm wire >= 0.144 um^2 Mn min area
-    port_pad_inner=600,   # from the edge rail into the block
-    port_pad_outer=360,   # from the edge rail into the parent's channel
-    strap_vdd_x=-520,     # left margin; right strap mirrors to die_w + 520
-    strap_vss_x=-1080,    # just outside VDD
-    rail_ext=150,
-    mesh_half_w=210,      # 420 nm Metal5 mesh straps (2x wire width)
-    ))

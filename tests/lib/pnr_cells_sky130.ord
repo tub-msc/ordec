@@ -1,0 +1,118 @@
+# SPDX-FileCopyrightText: 2026 ORDeC contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+Synthetic cells for the sky130 place-and-route tests
+(tests/test_sky130_pnr.py), the sky130hd counterparts of pnr_cells.ord.
+The well pins (VNB/VPB) are wired to the supply nets as the standard-cell
+netlists require, and connect by abutment rather than routing.
+"""
+
+from ordec.core import *
+from ordec.extlibrary import ExtLibrary
+from ordec.lib import sky130
+from ordec.layout.pnr import fill_rows, place_rows, route, stripes
+
+layers = sky130.SKY130().layers
+stdcells = ExtLibrary()
+stdcells.read_lef(sky130.pdk().stdcell_lef, layers)
+stdcells.read_gds(sky130.pdk().stdcell_gds, layers)
+# The CDL folds parallel fingers into one device with a multiplicity, like
+# the combined devices the LVS deck extracts from the GDS.
+stdcells.read_spice(sky130.pdk().stdcell_cdl,
+    device_map=sky130.stdcell_device_map)
+fillers = [stdcells[f"sky130_fd_sc_hd__fill_{n}"] for n in (1, 2, 4, 8)]
+
+def pnr(schematic, layout):
+    spec = sky130.SKY130().default_routing_spec
+    # The cells tie no wells of their own.
+    place_rows(schematic, layout, spec,
+        tap=stdcells["sky130_fd_sc_hd__tapvpwrvgnd_1"], tap_distance=10000)
+    # met4 stripes inside the routing window, crossed by met5 stripes. The
+    # met4 width fits via4 with its enclosure (via4.4) for the met5 crossing.
+    stripes(schematic, layout, spec, layers.met4, 1200, 27600)
+    stripes(schematic, layout, spec, layers.met5, 1600, 27200)
+    fill_rows(layout, fillers)
+    # met5 wires cannot fit the base track grid, so met5 carries only the
+    # power stripes.
+    route(schematic, layout, spec, top_layer=layers.met4)
+
+Inv = stdcells["sky130_fd_sc_hd__inv_1"]
+Xor = stdcells["sky130_fd_sc_hd__xor2_1"]
+And = stdcells["sky130_fd_sc_hd__and2_1"]
+Or  = stdcells["sky130_fd_sc_hd__or2_1"]
+Dff = stdcells["sky130_fd_sc_hd__dfxtp_1"]
+
+cell RippleAdder:
+    """n-bit ripple-carry adder with sum[i] = a[i]^b[i]^carry[i] and
+    carry[i+1] = (a[i]&b[i]) | (carry[i] & (a[i]^b[i])), with carry[0]=cin.
+    A flip-flop registers cout as q on clk, so the sequential cells' special
+    low-leakage devices and their CDL device combining are checked too."""
+    n = Parameter(int, default=4)
+
+    viewgen symbol(self) -> Symbol:
+        input cin:   .orient=West
+        input clk:   .orient=West
+        output cout: .orient=East
+        output q:    .orient=East
+        inout vdd:   .orient=North
+        inout vss:   .orient=South
+        path a, b, sum
+        for i in range(self.n):
+            input a[i]:    .orient=West
+            input b[i]:    .orient=West
+            output sum[i]: .orient=East
+
+    viewgen schematic(self) -> Schematic:
+        path a, b, sum
+        for i in range(self.n):
+            port a[i]:   .orient=East; .pos=(0, 16 * i)
+            port b[i]:   .orient=East; .pos=(0, 16 * i + 4)
+            port sum[i]: .orient=West; .pos=(46, 16 * i)
+        port cin:  .orient=East; .pos=(0, 16 * self.n)
+        port cout: .orient=West; .pos=(46, 16 * self.n)
+        port clk:  .orient=East; .pos=(0, 16 * self.n + 12)
+        port q:    .orient=West; .pos=(46, 16 * self.n + 12)
+        port vdd:  .orient=East; .pos=(0, 16 * self.n + 4)
+        port vss:  .orient=East; .pos=(0, 16 * self.n + 8)
+
+        # carry[i] is the carry into bit i: carry[0]=cin, carry[n]=cout.
+        path cy
+        carry = [cin]
+        for i in range(self.n - 1):
+            net cy[i]
+            carry.append(cy[i])
+        carry.append(cout)
+
+        path t, g, p, txor, sxor, gand, pand, cor
+        for i in range(self.n):
+            net t[i]
+            net g[i]
+            net p[i]
+            Xor txor[i]:
+                .pos = (10, 16 * i)
+                .A -- a[i]; .B -- b[i]; .X -- t[i]
+                .VPWR -- vdd; .VGND -- vss; .VPB -- vdd; .VNB -- vss
+            Xor sxor[i]:
+                .pos = (22, 16 * i)
+                .A -- t[i]; .B -- carry[i]; .X -- sum[i]
+                .VPWR -- vdd; .VGND -- vss; .VPB -- vdd; .VNB -- vss
+            And gand[i]:
+                .pos = (34, 16 * i)
+                .A -- a[i]; .B -- b[i]; .X -- g[i]
+                .VPWR -- vdd; .VGND -- vss; .VPB -- vdd; .VNB -- vss
+            And pand[i]:
+                .pos = (10, 16 * i + 8)
+                .A -- carry[i]; .B -- t[i]; .X -- p[i]
+                .VPWR -- vdd; .VGND -- vss; .VPB -- vdd; .VNB -- vss
+            Or cor[i]:
+                .pos = (22, 16 * i + 8)
+                .A -- g[i]; .B -- p[i]; .X -- carry[i + 1]
+                .VPWR -- vdd; .VGND -- vss; .VPB -- vdd; .VNB -- vss
+        Dff reg:
+            .pos = (34, 16 * self.n + 12)
+            .D -- cout; .CLK -- clk; .Q -- q
+            .VPWR -- vdd; .VGND -- vss; .VPB -- vdd; .VNB -- vss
+
+    viewgen layout(self) -> Layout:
+        pnr(self.schematic, .)

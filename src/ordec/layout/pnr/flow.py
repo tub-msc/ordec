@@ -2,306 +2,407 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-The ORDeC boundary and the flow that runs between its two halves: read a
-Schematic into the engine's records, place and route on the grid, write the
-result back out as Layout geometry.
+The place-and-route steps a layout viewgen calls: :func:`place_rows`,
+:func:`stripes`, :func:`fill_rows`, :func:`route` and :func:`ring`. Each
+reads the Schematic and the Layout and writes its result into the Layout,
+which holds all state between them.
 
-Every ORDB access in the package lives here. :func:`extract` is the only code
-that reads a Schematic, and the Layout is written only here: the placed
-LayoutInstances, which are the engine's placement representation, and the
-``emit_*`` geometry. :mod:`.place` and :mod:`.route` stay free of the data
-model.
+Every ORDB access of the engine is here. :mod:`.place` and :mod:`.router`
+work on plain values.
 """
 
-from collections import namedtuple
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
+from math import gcd
 
 from public import public
 
 from ordec.core import *
 from ordec.extlibrary import ExtLibraryCell
 
-from . import place, route
-from .route import HORIZ, M1, M2, M3, M4, M5, PinAccessError, VERT
+from . import place, router
+from .router import HORIZ, M1, M2, M3, M4, M5, VERT, GridNode
 
 
-@public
+@dataclass(frozen=True)
+class GridMetal:
+    """A metal of the routing window as the engine draws it, in nm."""
+    width: int
+    space: int
+    ext: int                 #: Wire overhang past its end
+    land_half: int           #: Half length of a min-area landing
+    min_area_tracks: int     #: Fewest grid steps of a wire run
+    track_mult: int = 1      #: Track pitch in base pitches
+    track_off: int = 0       #: Track offset in base pitches
+    #: (cross, along) half sizes of the pads of the vias below and above,
+    #: None where there is no via or the wires enclose it
+    pad_below: tuple[int, int] | None = None
+    pad_above: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class GridCut:
+    """A via cut of the routing window, in nm."""
+    half: int                #: Half cut size
+    space: int
+    encl: int                #: Enclosure by the metal below, all sides
+    encl_endcap: int         #: Enclosure on two opposite sides
+
+
 @dataclass(frozen=True)
 class GridConfig:
-    """Routing grid and emitted-geometry parameters.
-
-    The engine reads every dimension from here, so retargeting a PDK is a new
-    profile rather than an edit to the engine. The grid and geometry fields have
-    no defaults, since they come from a PDK profile such as
-    :data:`ordec.lib.ihp130.grid`. Only the flow knobs at the bottom
-    carry universal defaults. All lengths are in nm.
-
-    Frozen, so a profile is a constant the binding defines once and shares. The
-    floorplan loop derives one variant per attempt with
-    ``dataclasses.replace(cfg, n_rows=...)``, and a caller overrides a flow knob
-    the same way.
-    """
-    # Routing grid, from the PDK tech LEF:
-    x_pitch: int             # vertical (Metal2) track pitch
-    y_pitch: int             # horizontal (Metal3) track pitch
-    row_height: int          # standard-cell row height (= tracks_per_row * y_pitch)
-    tracks_per_row: int      # y-tracks per row (row_height / y_pitch)
-    via_half: int            # half the Via1..Via4 cut size (V*.a / 2)
-    encl: int                # min metal enclosure of via on every side (V1.c)
-    encl_endcap: int         # min metal enclosure on >= 1 side (V1.c1)
-    manufacturing_grid: int  # layout quantum; off-track vias snap to it (MANUFACTURINGGRID)
-    # Supply naming, from the cell library / netlist conventions of the PDK
-    # binding. Rail abutment shorts all like-named rails, so the engine supports
-    # exactly one net per supply pin and validates these names loudly.
-    vdd_pin: str             # supply pin name on the leaf cells (e.g. 'VDD')
-    vss_pin: str             # ground pin name on the leaf cells (e.g. 'VSS')
-    vdd_net: str             # required schematic net name for the supply
-    vss_net: str             # required schematic net name for ground
-    # Emitted geometry, sized to the PDK DRC rules:
-    wire_width: int          # Mn routing-wire width (= Mn min width)
-    wire_ext: int            # wire overhang past its last via (via half + endcap)
-    strap_half_w: int        # half a wire / strap / via-landing width (= wire_width / 2)
-    land_half_h: int         # half the long side of a min-area via landing
-    m1_land_half_h: int      # half-height of the Metal1 endcap landing under a Via1
-    min_area_tracks: int     # min wire span in track pitches to meet Mn min area
-    port_pad_inner: int      # port-pad extent from its edge rail into the block
-    port_pad_outer: int      # port-pad extent from its edge rail out of the die
-    strap_vdd_x: int         # VDD strap x (left margin; the right strap mirrors to die_w - x)
-    strap_vss_x: int         # VSS strap x (just outside VDD)
-    rail_ext: int            # Metal1 overlap of a strap onto the rail it taps
-    mesh_half_w: int         # half-width of a horizontal power-mesh strap (Metal5)
-    # --- flow knobs, PDK-independent, with universal defaults -----------------
-    n_rows: int = 1          # number of abutted (flipped) standard-cell rows
-    via_cost: float = 4.0    # A* cost of a layer change (in track units)
+    """The routing grid and the emitted geometry, in nm."""
+    x_pitch: int             #: Base pitch of the vertical tracks
+    y_pitch: int             #: Base pitch of the horizontal tracks
+    row_height: int
+    tracks_per_row: int
+    manufacturing_grid: int
+    vdd_pin: str
+    vss_pin: str
+    metals: tuple[GridMetal, ...]     #: The routing window's metals, by level
+    cuts: tuple[GridCut | None, ...]  #: The cut below each of metals
+    port_pad_inner: int      #: Depth of a port pad into the block
+    vdd_net: str | None = None
+    vss_net: str | None = None
+    #: Half sizes (x, y) of the Metal1 landing over a sub-via
+    sub_land: tuple[int, int] | None = None
+    n_rows: int = 1
+    via_cost: float = 4.0    #: A* cost of a layer change, in tracks
     min_area_pass: bool = True
-    use_upper: bool = True   # allow routing on Metal4/Metal5 (else Metal2/3 only)
-    power_mesh: bool = True  # Metal5 straps over the rails, stitched down to them
-    mesh_tap_pitch: int = 8  # track columns between mesh-to-rail via stacks
-    # Floorplan: size a die from cell_area / utilization, shaped to the target
-    # aspect, then legalize cells into it. Utilization is the area lever and
-    # should stay high, since this router runs over the cells and the routing
-    # budget is tracks/row * rows, roughly independent of cell density. Aspect
-    # is only a soft preference for the row count.
-    target_util: float = 0.9    # cell area / core area (area-efficiency lever)
-    target_aspect: float = 1.0  # core height / width, soft row-count preference
+    use_upper: bool = True   #: Route on Metal4 and Metal5
+    use_m5: bool = True
 
     @property
-    def y_track_max(self):
+    def y_track_max(self) -> int:
         return self.n_rows * self.tracks_per_row
 
     @property
-    def supply_pin_names(self):
+    def supply_pin_names(self) -> tuple[str, str]:
         return (self.vdd_pin, self.vss_pin)
 
     @property
-    def supply_net_names(self):
+    def supply_net_names(self) -> tuple[str | None, str | None]:
         return (self.vdd_net, self.vss_net)
 
-    def is_signal_track(self, yi):
-        # Tracks on a row boundary (multiples of tracks_per_row) sit on a rail.
+    def is_signal_track(self, yi: int) -> bool:
+        # Tracks on a row boundary sit on a rail.
         return 0 < yi < self.y_track_max and yi % self.tracks_per_row != 0
 
+    @classmethod
+    def from_spec(cls, spec: RoutingSpec, stack: 'StackLayers',
+            row_height: int, vdd_pin: str, vss_pin: str,
+            top_layer: Layer | None = None) -> 'GridConfig':
+        """Derive the grid from the tracks and DRC rules of ``spec``. Where
+        a rule leaves a shape open, it is the smallest that meets the rule.
 
-# The engine's routing codes bound to concrete PDK layers: the pin-access
-# metal (M1), two vertical routing metals (m2, m4), two horizontal ones
-# (m3, m5), the via between each pair, and the full layer set that becomes
-# Layout.ref_layers. Derived from a RoutingSpec by stack_from_spec, never
-# hand-built.
-StackLayers = namedtuple('StackLayers',
-    'layer_set m1 m2 m3 m4 m5 via1 via2 via3 via4')
+        ``top_layer`` is the topmost metal to route on, the third to fifth
+        of the window.
+        """
+        window = stack.metals[:M5 + 1]
+        m = [spec_rule(spec, metal) for metal in window]
+        for metal, r in zip(window, m):
+            if r.route_pitch is None or r.route_offset is None:
+                raise ValueError(f"the routing spec gives no route_pitch and "
+                    f"route_offset for {metal.full_path_str()}")
+        x_pitch = gcd(*(v for lvl in VERT
+            for v in (m[lvl].route_pitch, m[lvl].route_offset)))
+        y_pitch = gcd(*(v for lvl in (M1,) + HORIZ
+            for v in (m[lvl].route_pitch, m[lvl].route_offset)))
+        if row_height % y_pitch:
+            raise ValueError(f"the row height {row_height} is no multiple "
+                f"of the horizontal track grid {y_pitch}")
+        mg = stack.layer_set.manufacturing_grid
+        if mg is None:
+            raise ValueError("the layer stack gives no manufacturing_grid")
+
+        def up(n):   # rounded up to the manufacturing grid
+            return -(-n // mg) * mg
+
+        def pad(r, enc, endcap):   # a via's (cross, along) pad half sizes
+            return (r.route_via_width // 2 + enc,
+                r.route_via_width // 2 + endcap)
+
+        v = [None if cut is None else spec_rule(spec, cut)
+            for cut in stack.cuts[:M5 + 1]]
+        # Pads only where a wire is narrower than its via plus enclosure.
+        enclosed = all(
+            m[lvl].route_wire_width >= r.route_via_width + 2 * r.route_enc_top
+            and (lvl == M2 or m[lvl - 1].route_wire_width
+                >= r.route_via_width + 2 * r.route_enc_bottom)
+            for lvl, r in enumerate(v[M2:], M2))
+        metals = []
+        for lvl, r in enumerate(m):
+            below, above = v[lvl], (v[lvl + 1] if lvl < M5 else None)
+            base, step = (x_pitch, y_pitch) if lvl in VERT \
+                else (y_pitch, x_pitch)
+            length = -(-r.route_min_area // r.route_wire_width)
+            # Metal1 carries no wires, so its pads are the via landings.
+            padded = lvl == M1 or not enclosed
+            metals.append(GridMetal(
+                width=r.route_wire_width,
+                space=r.route_wire_space,
+                ext=r.route_wire_ext,
+                land_half=up(-(-r.route_min_area // (2 * r.route_wire_width))),
+                min_area_tracks=max(1,
+                    -(-(length - 2 * r.route_wire_ext) // step)),
+                track_mult=r.route_pitch // base,
+                track_off=r.route_offset // base,
+                pad_below=pad(below, below.route_enc_top,
+                    below.route_endcap_top) if padded and below else None,
+                pad_above=pad(above, above.route_enc_bottom,
+                    above.route_endcap_bottom) if padded and above else None))
+        cuts = tuple(None if r is None else GridCut(
+            half=r.route_via_width // 2,
+            space=r.route_via_space,
+            encl=r.route_enc_bottom,
+            encl_endcap=r.route_endcap_bottom) for r in v)
+        sub_land = None
+        if cuts[M1] is not None:
+            # The Metal1 landing holds the pads of the sub-via below and Via1
+            # above, thin in y and grown along x to the minimum area.
+            sub_pad, via1_pad = metals[M1].pad_below, metals[M1].pad_above
+            half_h = max(sub_pad[0], via1_pad[0])
+            need_w = -(-m[M1].route_min_area // (2 * half_h))
+            sub_land = (up(max(-(-need_w // 2), sub_pad[1], via1_pad[1])),
+                half_h)
+        top = M5
+        if top_layer is not None:
+            if top_layer not in window[M3:]:
+                raise ValueError("top_layer must be the third, fourth or "
+                    "fifth metal of the routing window")
+            top = window.index(top_layer)
+
+        return cls(
+            x_pitch=x_pitch,
+            y_pitch=y_pitch,
+            row_height=row_height,
+            tracks_per_row=row_height // y_pitch,
+            manufacturing_grid=mg,
+            vdd_pin=vdd_pin,
+            vss_pin=vss_pin,
+            metals=tuple(metals),
+            cuts=cuts,
+            # Port pads meet the minimum area of Metal3 and Metal4 alone.
+            port_pad_inner=up(max(-(-m[lvl].route_min_area
+                // m[lvl].route_wire_width) for lvl in (M3, M4))),
+            sub_land=sub_land,
+            use_upper=top >= M4,
+            use_m5=top >= M5)
 
 
-def stack_from_spec(routing_spec):
-    """Bind the engine's routing codes to a :class:`RoutingSpec`'s layers.
+@dataclass(frozen=True)
+class StackLayers:
+    """The layers of the engine's routing window and the metals above it."""
+    layer_set: LayerStack
+    metals: tuple[Layer, ...]        #: From the pin-access metal up, by level
+    cuts: tuple[Layer | None, ...]   #: The cut below each of metals
+    access: Layer | None             #: Signal-pin metal below metals[M1]
 
-    The PDK's RoutingSpec (:mod:`ordec.core.schema`) is the single source of
-    truth for the layer stack: its ``route_id`` order alternates metals (with
-    ``route_wire_width`` set) and vias. The engine routes a fixed five-metal
-    window, so it takes the nine layers with the lowest route_ids, the
-    pin-access metal first. Layers above the window (sg13g2's top metals)
-    are never touched, which leaves them to the assembly above the block.
 
-    Args:
-        routing_spec: the :class:`RoutingSpec` naming the PDK's layer stack.
-
-    Returns:
-        The :class:`StackLayers` the emission code works with.
-
-    Raises:
-        ValueError: the spec holds fewer than nine layers, or its window does
-            not alternate metal and via.
-    """
+def stack_from_spec(routing_spec: RoutingSpec, pin_layer: Layer,
+        access_layer: Layer | None = None) -> StackLayers:
+    """The routing window from ``pin_layer`` up, in the ``route_id`` order of
+    the RoutingSpec, which alternates metals and vias."""
     rsls = sorted(routing_spec.all(RoutingSpecLayer), key=lambda l: l.route_id)
-    if len(rsls) < 9:
+    layers = [rsl.layer for rsl in rsls]
+    if pin_layer not in layers:
+        raise ValueError(f"the pin-access metal {pin_layer.full_path_str()} "
+            "is not in the routing spec")
+    base = layers.index(pin_layer)
+    if len(rsls) - base < 9:
         raise ValueError(
-            f"the routing spec holds {len(rsls)} layers, but the engine "
-            "routes a five-metal window and needs nine: the pin-access "
-            "metal, four routing metals and the four vias between them")
-    for i, rsl in enumerate(rsls[:9]):
+            f"the routing spec holds {len(rsls) - base} layers from the "
+            "pin-access metal up, but the engine routes a five-metal window "
+            "and needs nine: the pin-access metal, four routing metals and "
+            "the four vias between them")
+    for i, rsl in enumerate(rsls[base:]):
         if (rsl.route_wire_width is not None) != (i % 2 == 0):
             raise ValueError(
                 f"routing spec layer with route_id {rsl.route_id} breaks the "
-                "metal/via alternation the engine's window requires (metals "
-                "carry a route_wire_width, vias do not)")
-    layer = [rsl.layer for rsl in rsls[:9]]
+                "metal/via alternation the engine requires (metals carry a "
+                "route_wire_width, vias do not)")
+    sub_via = None
+    if access_layer is not None:
+        if base < 2 or layers[base - 2] != access_layer:
+            raise ValueError("the access layer must be the metal below the "
+                "pin-access metal in the routing spec")
+        sub_via = layers[base - 1]
+    w = layers[base:]
     return StackLayers(layer_set=routing_spec.ref_layers,
-        m1=layer[0], m2=layer[2], m3=layer[4], m4=layer[6], m5=layer[8],
-        via1=layer[1], via2=layer[3], via3=layer[5], via4=layer[7])
+        metals=tuple(w[0::2]), cuts=(sub_via,) + tuple(w[1::2]),
+        access=access_layer)
 
 
-class PinRects(dict):
-    """``{macro: {pin: [(x0, y0, x1, y1), ...]}}`` read from one LEF file.
+def spec_rule(spec: RoutingSpec, layer: Layer) -> RoutingSpecLayer:
+    return spec.one(RoutingSpecLayer.layer_index.query(layer))
 
-    A macro whose pin or obstruction geometry leaves the pin layer is left out
-    rather than mapped to its pin-layer rects alone, since the engine routes
-    the metals above the leaf cells and would silently short or violate that
-    geometry. The rejection has to wait until the macro is looked up: a library
-    LEF holds macros a given design never places, so reading the file must not
-    fail over one of them.
+
+@dataclass(frozen=True)
+class ViaCut:
+    """The cut array geometry of a via in the RoutingSpec, in nm."""
+    cut: int
+    cut_pitch: int
+    encl_above: int
+    encl_below: int
+
+    @classmethod
+    def from_spec(cls, spec: RoutingSpec, layer: Layer) -> 'ViaCut':
+        r = spec_rule(spec, layer)
+        return cls(cut=r.route_via_width,
+            cut_pitch=r.route_via_width + r.route_via_space,
+            encl_above=max(r.route_enc_top, r.route_endcap_top),
+            encl_below=max(r.route_enc_bottom, r.route_endcap_bottom))
+
+
+def supply_pins(cells: list[Cell], spec: RoutingSpec
+        ) -> tuple[str, str, tuple[str, ...], Layer, Layer | None]:
+    """The supply conventions of the leaf cells: ``(vdd_pin, vss_pin,
+    well_pins, pin_layer, access_layer)``.
+
+    A supply pin (:class:`PinSupply`) on a metal is a rail, and that metal is
+    the pin-access metal. One without metal is a well pin. Signal pins on the
+    metal below make it the access layer.
     """
-    def __init__(self, rects, off_layer, pin_layer):
-        super().__init__(rects)
-        self.off_layer = off_layer   # {macro: [layer, ...]} of the rejects
-        self.pin_layer = pin_layer
+    order = [rsl.layer for rsl in sorted(spec.all(RoutingSpecLayer),
+        key=lambda l: l.route_id) if rsl.route_wire_width is not None]
+    metals = {layer.nid: layer for layer in order}
+    rails = {PinSupply.Power: set(), PinSupply.Ground: set()}
+    wells = set()
+    signal = set()   # nids of the metals with signal pins
+    for cell in cells:
+        layers_of = {}   # pin nid -> nids of its layers
+        for lp in cell.abstract.all(LayoutPin):
+            layers_of.setdefault(lp.pin.nid, set()).add(lp.ref.layer.nid)
+        for pin in cell.symbol.all(Pin):
+            on_metal = layers_of.get(pin.nid, set()) & metals.keys()
+            if pin.supply is None:
+                signal |= on_metal
+            elif on_metal:
+                rails[pin.supply] |= {(pin.full_path_str(), nid)
+                    for nid in on_metal}
+            else:
+                wells.add(pin.full_path_str())
+    for supply, found in rails.items():
+        if not found:
+            raise ValueError(f"the leaf cells mark no {supply.value} pin. "
+                "read_lef takes the supply pins from the LEF USE, so read the "
+                "LEF before any other source of the symbols")
+        if len(found) > 1:
+            names = sorted({name for name, _nid in found})
+            raise ValueError(f"the leaf cells carry the {supply.value} pins "
+                f"{names} on {len({nid for _name, nid in found})} metal(s), "
+                f"but the engine supports one {supply.value} pin name on one "
+                "metal")
+    ((vdd_pin, vdd_metal),) = rails[PinSupply.Power]
+    ((vss_pin, vss_metal),) = rails[PinSupply.Ground]
+    if vdd_metal != vss_metal:
+        raise ValueError(f"the power pin {vdd_pin} and the ground pin "
+            f"{vss_pin} sit on different metals")
+    i = order.index(metals[vdd_metal])
+    below = {order[i - 1].nid} if i else set()
+    access = signal - {vdd_metal}
+    if access - below:
+        raise ValueError(f"signal pins sit on "
+            f"{sorted(metals[nid].full_path_str() for nid in access - below)}"
+            ", but only the pin-access metal and the metal below it can "
+            "carry them")
+    return (vdd_pin, vss_pin, tuple(sorted(wells)), metals[vdd_metal],
+        order[i - 1] if access else None)
 
-    def __missing__(self, macro):
-        if macro not in self.off_layer:
-            raise KeyError(macro)
-        raise ValueError(
-            f"{macro}: LEF pin/obstruction geometry on "
-            f"{self.off_layer[macro]}. The P&R engine requires "
-            f"{self.pin_layer}-only leaf cells, since it routes on the "
-            "metals above them")
+
+def cell_boundary(cell: Cell) -> Rect4I:
+    abstract = cell.abstract
+    for r in abstract.all(LayoutRect):
+        if r.layer == abstract.ref_layers.prBoundary:
+            return r.rect
+    raise ValueError(f"{cell.name}: the abstract has no boundary")
 
 
-@public
-def lef_pin_rects(lef_path, pin_layer: str) -> dict[str, dict]:
-    """Read the per-pin pin-layer rectangles of every macro in a LEF file.
+def leaf_cell(cell: Cell, stack: StackLayers, rails: tuple[str, str]
+        ) -> tuple['LeafCell', frozenset[str], int]:
+    """A leaf cell's pins, obstructions and size from its abstract, the pins
+    it routed up to the pin-access metal, and its height.
 
-    This is the ``pin_rects`` input :func:`place_and_route` takes. The LEF
-    rectangles are clean, per-pin and non-overlapping, with the foundry pin
-    names kept as-is, so the router can pick a via-access point that lands on
-    exactly the intended pin.
-
-    Args:
-        lef_path: the library LEF holding the macros, e.g.
-            ``ordec.lib.ihp130.pdk().stdcell_lef``.
-        pin_layer (str): LEF name of the layer the engine accesses pins on,
-            e.g. ``Metal1``.
-
-    Returns:
-        PinRects: ``{macro: {PIN: [(x0, y0, x1, y1), ...]}}`` in nm, holding
-        every macro the engine can place. A macro with geometry off
-        ``pin_layer`` is rejected when it is looked up.
+    Supply pins (``rails``) are reached on the pin-access metal, signal pins
+    on the access layer if they have shapes there.
     """
-    import sc_leflib
-
-    rects = {}
-    off_layer = {}
-    for macro_name, macro in sc_leflib.parse(str(lef_path))["macros"].items():
-        macro_rects = {}
-        off = set()   # layers other than pin_layer in the PIN or OBS geometry
-        for pin, pin_data in macro["pins"].items():
-            macro_rects[pin] = []
-            for port in pin_data["ports"]:
-                for geom in port["layer_geometries"]:
-                    if geom["layer"] != pin_layer:
-                        off.add(geom["layer"])
-                        continue
-                    for shape in geom["shapes"]:
-                        # LEF also allows POLYGON here. The sg13g2 pins are all
-                        # rectangles, and a polygon pin would need a polygon-exact
-                        # via-access engine anyway.
-                        if "rect" not in shape:
-                            continue
-                        x0, y0, x1, y1 = (round(v * 1000) for v in shape["rect"])
-                        macro_rects[pin].append((x0, y0, x1, y1))
-        for port in macro.get("obs") or []:
-            for geom in port:
-                if geom["layer"] != pin_layer:
-                    off.add(geom["layer"])
-        if off:
-            off_layer[macro_name] = sorted(off)
+    owned = {layer.nid for layer in stack.metals[1:] + stack.cuts[1:]}
+    abstract = cell.abstract
+    by_pin = {}       # pin name -> {layer nid: [Rect4I]}
+    pin_shapes = set()
+    for lp in abstract.all(LayoutPin):
+        pin_shapes.add(lp.ref.nid)
+        by_pin.setdefault(lp.pin.full_path_str(), {}).setdefault(
+            lp.ref.layer.nid, []).append(lp.ref.rect)
+    off, obs = set(), []
+    for r in abstract.all(LayoutRect):
+        if r.layer.nid in owned:
+            off.add(r.layer.full_path_str())
+        elif r.nid in pin_shapes:
+            continue
+        elif r.layer == stack.metals[M1]:
+            obs.append(r.rect)
+    if off:
+        raise ValueError(f"{cell.name}: geometry on {sorted(off)}. The "
+            "engine routes the metals above the pin-access metal and the "
+            "cuts between them, so a leaf cell must keep off them")
+    boundary = cell_boundary(cell)
+    pins, direct = {}, set()
+    for name, rects in by_pin.items():
+        m1_rects = rects.get(stack.metals[M1].nid, [])
+        if name in rails or stack.access is None:
+            pins[name] = m1_rects
+        elif rects.get(stack.access.nid):
+            pins[name] = rects[stack.access.nid]
         else:
-            rects[macro_name] = macro_rects
-    return PinRects(rects, off_layer, pin_layer)
+            pins[name] = m1_rects
+            if m1_rects:
+                direct.add(name)
+    return (LeafCell(cell, pins, boundary.width, tuple(obs)),
+        frozenset(direct), boundary.height)
 
 
 @dataclass
 class NetInfo:
-    """A net to route: its terminals (instance pin connections) and, if it is a
-    top-level port, the symbol Pin it exposes."""
+    """A net with its terminals and, for a port, its symbol pin."""
     name: str
-    terminals: list = field(default_factory=list)  # (inst_name, pin_name)
-    port_pin: object = None   # cell symbol Pin if this net is a top-level port
+    terminals: list[tuple[str, str]] = field(default_factory=list)
+    port_pin: Pin | None = None
 
 
-# One leaf cell before placement: the Cell, its Metal1 pin rects, and its width.
-LeafCell = namedtuple('LeafCell', 'cell pins width')
+@dataclass(frozen=True)
+class LeafCell:
+    """A leaf cell as the engine places it: pin and obstruction rects on the
+    pin-access metal, in cell coordinates."""
+    cell: Cell | None
+    pins: dict[str, list[Rect4I]]
+    width: int
+    obs: tuple[Rect4I, ...] = ()
 
 
-def leaf_name(node):
-    """Return the last component of an ORDB node's path.
-
-    The engine keys everything on flat, local names (``a`` rather than
-    ``top.a``), so every path that crosses into it comes through here.
-
-    Args:
-        node: a named ORDB node (a Net, Pin or SchemInstance).
-
-    Returns:
-        str: its name within its parent.
-    """
+def leaf_name(node: Node) -> str:
     return node.full_path_str().split('.')[-1]
 
 
 @public
-def is_extlibrary_leaf(cell):
-    """The default routing-leaf test: an external-library cell is placed as-is.
-
-    An :class:`~ordec.extlibrary.ExtLibraryCell`'s schematic is transistor
-    level, which the engine must never flatten to, while an ORDeC-authored
-    composite is exactly what it flattens.
-
-    Args:
-        cell: the cell to test.
-
-    Returns:
-        bool: true if the cell comes from an ExtLibrary.
-    """
+def is_extlibrary_leaf(cell: Cell) -> bool:
+    """The default routing-leaf test: true for an external-library cell, whose
+    schematic is transistor level, false for a composite to flatten."""
     return isinstance(cell, ExtLibraryCell)
 
 
-def pin_nets(inst):
-    """Map each pin of one instance to the net it connects to.
-
-    Args:
-        inst: the SchemInstance whose connections are read (via the
-            ``SchemInstanceConn.ref_idx`` index, not a full-schematic scan).
-
-    Returns:
-        ``{pin_name: net_name}`` for ``inst``.
-    """
+def pin_nets(inst: SchemInstance) -> dict[str, str]:
     return {leaf_name(conn.there): leaf_name(conn.here)
         for conn in inst.conns()}
 
 
 
-def flatten_schematic(schematic, is_leaf):
-    """Flatten a hierarchical schematic to its foundry leaf instances.
+def flatten_schematic(schematic: Schematic,
+        is_leaf: Callable[[Cell], bool]) -> tuple[dict[str, Cell], dict]:
+    """The leaf instances by flat name and the terminals of each net.
 
-    Sub-cells for which ``is_leaf`` is true are leaves. Any other instance is
-    expanded into its own schematic, with internal nets uniquified by an
-    instance prefix and port nets mapped to the parent's nets.
-
-    Args:
-        schematic: the Schematic to flatten.
-        is_leaf: predicate ``cell -> bool``, true for a routing leaf cell.
-
-    Returns:
-        ``(leaf_insts, net_terminals)``, mapping a flat instance name to its
-        leaf Cell and a net name to its ``(flat_inst_name, pin_name)``
-        terminals.
+    Composites are expanded recursively, their internal nets prefixed with
+    the instance name and their ports mapped to the parent's nets.
     """
     leaf_insts = {}
     net_terminals = {}
@@ -321,9 +422,8 @@ def flatten_schematic(schematic, is_leaf):
                 for pin, net in pin_to_net.items():
                     net_terminals.setdefault(net, []).append((iname, pin))
             else:
-                # Check the class rather than the instance, so a schematic
-                # viewgen that exists but raises is not mistaken for a
-                # missing one.
+                # The class, so that a schematic viewgen that raises is not
+                # taken for a missing one.
                 if not hasattr(type(subcell), 'schematic'):
                     raise ValueError(
                         f"instance {iname!r} is a {type(subcell).__name__}, "
@@ -339,36 +439,20 @@ def flatten_schematic(schematic, is_leaf):
 
 
 
-def extract(schematic, pin_rects, is_leaf, cfg):
-    """Build the placement and net data for a flattened schematic.
+def extract(schematic: Schematic, leaf_insts: dict[str, Cell],
+        net_terminals: dict, leaves: dict[Cell, LeafCell],
+        abut_pins: tuple[str, ...]
+        ) -> tuple[dict[str, LeafCell], dict[str, NetInfo]]:
+    """The leaf instances and nets of a flattened schematic, without the
+    terminals of the pins connected by abutment."""
+    if abut_pins:
+        net_terminals = {net: [t for t in terms if t[1] not in abut_pins]
+            for net, terms in net_terminals.items()}
 
-    Args:
-        schematic: the Schematic to lay out.
-        pin_rects: the PDK's pin-rectangle lookup (see :func:`place_and_route`).
-        is_leaf: the PDK's routing-leaf predicate (see :func:`place_and_route`).
-        cfg: the :class:`GridConfig`, for the supply pin naming.
-
-    Returns:
-        ``(cells, nets)``, mapping each leaf instance name to a
-        :class:`LeafCell` and each net name to a :class:`NetInfo`.
-    """
-    leaf_insts, net_terminals = flatten_schematic(schematic, is_leaf)
-
-    cells = {}
-    for name, leaf in leaf_insts.items():
-        # Wrap the lookup's raw nm tuples as Rect4I, so the rest of the engine
-        # works with named geometry (rect.lx / .cx / .width, vertex-in-rect) rather
-        # than positional indexing.
-        rects = {pin: [Rect4I(*r) for r in raw]
-            for pin, raw in pin_rects[leaf.name].items()}
-        # Cell pitch = power-rail width (the rail rect spans the whole cell).
-        width = max(r.width for r in rects[cfg.vdd_pin])
-        cells[name] = LeafCell(leaf, rects, width)
-
+    cells = {name: leaves[cell] for name, cell in leaf_insts.items()}
     nets = {net_name: NetInfo(net_name, list(terms))
         for net_name, terms in net_terminals.items()}
 
-    # Mark top-level port nets (Net.pin references a symbol Pin).
     for net in schematic.all(Net):
         if net.pin is not None:
             net_name = leaf_name(net)
@@ -378,37 +462,167 @@ def extract(schematic, pin_rects, is_leaf, cfg):
     return cells, nets
 
 
-# --- geometry emission + top-level orchestration --------------------------
+@dataclass(frozen=True)
+class Block:
+    """A schematic as the steps read it, with its leaf cells' conventions."""
+    stack: StackLayers
+    cfg: GridConfig
+    cells: dict[str, LeafCell]
+    nets: dict[str, NetInfo]
+    direct_pins: frozenset[tuple[str, str]]
 
-def emit_net_direct(layout, stack, edges, term_m2, cfg,
-        term_via=None, term_land=None):
-    """Emit one routed net's geometry directly with concrete coordinates.
 
-    No constraint solver is used, since ORDeC's general solver is fast per cell
-    but takes minutes for a few-hundred-net block. Wire runs become
-    Metal2/3/4/5 paths and each layer change is a via cut. The overlapping wires
-    provide the via landings, and the router's via-access pass keeps every run
-    long enough to meet min area and endcap.
+def read_block(schematic: Schematic, layout: Layout, spec: RoutingSpec,
+        is_leaf: Callable[[Cell], bool], top_layer: Layer | None = None
+        ) -> Block:
+    """Flatten the schematic and derive the grid from its leaf cells.
 
-    Args:
-        layout: the mutable :class:`Layout` to emit into.
-        stack: the :class:`StackLayers` for this PDK's layers.
-        edges: the net's routed edges, each a pair of grid nodes.
-        term_m2: the net's Via1 access nodes, its terminal landings on Metal2.
-        cfg: the routing grid + DRC geometry (:class:`GridConfig`).
-        term_via: this net's ``{node: (via_x, via_y)}`` overrides, moving an
-            off-track terminal's Via1 onto the pin. The emitter jogs it back to
-            the track.
-        term_land: this net's ``{node: rect}`` pin-aware Metal1 landings for
-            on-track terminals.
+    The supply nets are the nets on the cells' supply pins, whatever their
+    names. The layout is bound to the spec's layers if it is not yet.
+    """
+    cell = schematic.cell   # for the error messages only
+    leaf_insts, net_terminals = flatten_schematic(schematic, is_leaf)
+    if not leaf_insts:
+        raise ValueError(f"the schematic of {cell} holds no leaf cells")
+    leaf_cells = list(dict.fromkeys(leaf_insts.values()))
+    vdd_pin, vss_pin, well_pins, pin_layer, access_layer = supply_pins(
+        leaf_cells, spec)
+    stack = stack_from_spec(spec, pin_layer, access_layer)
+    check_layout_layers(layout, stack, cell)
+    leaves = {c: leaf_cell(c, stack, (vdd_pin, vss_pin)) for c in leaf_cells}
+    heights = {height for _leaf, _direct, height in leaves.values()}
+    if len(heights) > 1:
+        raise ValueError(f"the leaf cells are {sorted(heights)} nm tall, but "
+            "the engine places cells of a single row height")
+    cfg = GridConfig.from_spec(spec, stack, heights.pop(), vdd_pin, vss_pin,
+        top_layer)
+    cells, nets = extract(schematic, leaf_insts, net_terminals,
+        {c: leaf for c, (leaf, _direct, _height) in leaves.items()}, well_pins)
+
+    # Rail abutment shorts all rails of a supply pin, so each supply pin may
+    # carry only one net.
+    supply_nets = []
+    for pname in cfg.supply_pin_names:
+        domains = sorted({net_name for net_name, net in nets.items()
+            if any(p == pname for _i, p in net.terminals)})
+        if len(domains) > 1:
+            raise ValueError(f"nets {domains} all drive {pname} pins. Rail "
+                "abutment would short them together, and the engine supports "
+                "only one supply domain")
+        if not domains:
+            raise ValueError(f"no net connects the {pname} pins")
+        supply_nets.append(domains[0])
+    if supply_nets[0] == supply_nets[1]:
+        raise ValueError(f"the net {supply_nets[0]!r} connects both the "
+            f"{cfg.vdd_pin} and the {cfg.vss_pin} pins")
+    cfg = replace(cfg, vdd_net=supply_nets[0], vss_net=supply_nets[1])
+
+    direct_pins = frozenset((iname, pname)
+        for iname, lcell in cells.items()
+        for pname in leaves[lcell.cell][1])
+    return Block(stack, cfg, cells, nets, direct_pins)
+
+
+def routed_nets(nets: dict[str, NetInfo], cfg: GridConfig
+        ) -> dict[str, NetInfo]:
+    """The nets to route: signal nets of two or more terminals, one-terminal
+    ports, and a net from each supply-tied signal pin to its cell's rail."""
+    signal_nets = {net_name: net for net_name, net in nets.items()
+        if len(net.terminals) >= 2 and net_name not in cfg.supply_net_names}
+    for supply_net, supply_pin in ((cfg.vdd_net, cfg.vdd_pin),
+            (cfg.vss_net, cfg.vss_pin)):
+        net = nets[supply_net]
+        for iname, pname in net.terminals:
+            if pname not in cfg.supply_pin_names:
+                tie_name = f'_tie_{supply_net}_{iname}_{pname}'
+                signal_nets[tie_name] = NetInfo(tie_name,
+                    [(iname, pname), (iname, supply_pin)])
+
+    for net_name, net in nets.items():
+        if (net.port_pin is not None and net_name not in signal_nets
+                and net_name not in cfg.supply_net_names):
+            signal_nets[net_name] = net
+    return signal_nets
+
+
+def supply_ports(blk: Block) -> dict[str, Pin | None]:
+    # None for a supply net that is no port.
+    return {pname: blk.nets[net].port_pin for pname, net
+        in zip(blk.cfg.supply_pin_names, blk.cfg.supply_net_names)}
+
+
+def stripe_levels(layout: Layout, stack: StackLayers,
+        ports: dict[str, Pin | None]) -> dict[int, list[tuple[str, Rect4I]]]:
+    """The stripes in the layout by metal level, found by the supply-port pins
+    they carry."""
+    owner = {pin: pname for pname, pin in ports.items() if pin is not None}
+    levels = {}
+    for lp in layout.all(LayoutPin):
+        layer = lp.ref.layer
+        if lp.pin in owner and layer in stack.metals[1:]:
+            levels.setdefault(stack.metals.index(layer), []).append(
+                (owner[lp.pin], lp.ref.rect))
+    return levels
+
+
+def core(layout: Layout) -> LayoutRect:
+    """The die boundary, which only ring moves off the origin."""
+    rects = [] if layout.ref_layers is None else [r for r
+        in layout.all(LayoutRect) if r.layer == layout.ref_layers.prBoundary]
+    if len(rects) != 1:
+        raise ValueError(f"the layout holds {len(rects)} die boundaries, but "
+            "place_rows draws exactly one")
+    if rects[0].rect.lx or rects[0].rect.ly:
+        raise ValueError("ring has grown the die, so it must be the last step")
+    return rects[0]
+
+
+def placed(layout: Layout, blk: Block
+        ) -> tuple[dict[str, LeafCell], dict, dict[str, int]]:
+    """The LeafCell, pins and row of every instance in the layout, fillers
+    and well taps included."""
+    leaves, pins, rows = {}, {}, {}
+    others = {}   # Cell -> LeafCell, for the instances outside the schematic
+    for inst in layout.all(LayoutInstance):
+        name = inst.full_path_str()
+        leaf = blk.cells.get(name)
+        if leaf is None:
+            cell = inst.ref.cell
+            if cell not in others:
+                others[cell] = leaf_cell(cell, blk.stack,
+                    blk.cfg.supply_pin_names)[0]
+            leaf = others[cell]
+        leaves[name] = leaf
+        pins[name] = place.transform_pins(leaf.pins, inst.pos, inst.orient)
+        # A mirrored row is placed from its top edge.
+        rows[name] = inst.pos.y // blk.cfg.row_height \
+            - (inst.orient == D4.MX)
+    return leaves, pins, rows
+
+
+def emit_net_direct(layout: Layout, stack: StackLayers,
+        edges: list[tuple[GridNode, GridNode]], term_m2: list[GridNode],
+        cfg: GridConfig,
+        term_via: dict[GridNode, Vec2I] | None = None,
+        term_land: dict[GridNode, Rect4I] | None = None,
+        sub_set: Iterable[GridNode] = ()):
+    """Emit one routed net at concrete coordinates: Metal2 to Metal5 paths,
+    via cuts with pads where the wires do not enclose them, and the terminal
+    stacks down to the pins.
+
+    ``term_via`` moves an off-track terminal's Via1 onto its pin,
+    ``term_land`` gives the pin-aware Metal1 landings, and ``sub_set`` holds
+    the terminals reached through the sub-via.
     """
     x_pitch, y_pitch = cfg.x_pitch, cfg.y_pitch
-    metal_layer = {M2: stack.m2, M3: stack.m3, M4: stack.m4, M5: stack.m5}
-    via_layer = {frozenset((M1, M2)): stack.via1, frozenset((M2, M3)): stack.via2,
-        frozenset((M3, M4)): stack.via3, frozenset((M4, M5)): stack.via4}
     vert_runs = {}    # (layer, xi) -> set(yi)   on vertical layers (M2, M4)
     horiz_runs = {}   # (layer, yi) -> set(xi)   on horizontal layers (M3, M5)
-    vias = set()  # (xi, yi, frozenset(layer pair))
+    vias = set()  # (xi, yi, level of the metal above)
+    net_metal = {M2: [], M3: [], M4: [], M5: []}   # emitted rects, for healing
+
+    def put(layer, rect):
+        net_metal[layer].append(rect)
+        layout % LayoutRect(layer=stack.metals[layer], rect=rect)
 
     def add_node(node):
         xi, yi, layer = node
@@ -416,11 +630,11 @@ def emit_net_direct(layout, stack, edges, term_m2, cfg,
         elif layer in HORIZ: horiz_runs.setdefault((layer, yi), set()).add(xi)
 
     for a, b in edges:
-        # Add *both* endpoints of every edge, via edges included, so a layer a
-        # net only passes through (a transit landing) still gets metal emitted.
+        # Both ends of every edge, so a layer the net only passes through
+        # still gets metal.
         add_node(a); add_node(b)
         if a[2] != b[2]:
-            vias.add((a[0], a[1], frozenset((a[2], b[2]))))
+            vias.add((a[0], a[1], max(a[2], b[2])))
 
     def runs(positions):
         sorted_pos = sorted(positions); out = []; start = end = sorted_pos[0]
@@ -430,327 +644,393 @@ def emit_net_direct(layout, stack, edges, term_m2, cfg,
         out.append((start, end)); return out
 
     def path(layer, p0, p1):
-        layout % LayoutPath(layer=layer, width=cfg.wire_width,
-            endtype=PathEndType.Custom, ext_bgn=cfg.wire_ext, ext_end=cfg.wire_ext,
+        metal = cfg.metals[layer]
+        half_w, ext = metal.width // 2, metal.ext
+        net_metal[layer].append(Rect4I(
+            min(p0.x, p1.x) - (ext if p0.y == p1.y else half_w),
+            min(p0.y, p1.y) - (half_w if p0.y == p1.y else ext),
+            max(p0.x, p1.x) + (ext if p0.y == p1.y else half_w),
+            max(p0.y, p1.y) + (half_w if p0.y == p1.y else ext)))
+        layout % LayoutPath(layer=stack.metals[layer], width=metal.width,
+            endtype=PathEndType.Custom, ext_bgn=ext, ext_end=ext,
             vertices=[p0, p1])
 
-    # A single-node run is a pass-through via landing (e.g. Metal3 in a
-    # Metal2->Metal3->Metal4 stack). A zero-length path emits no metal, so lay a
-    # min-area landing rect instead. Multi-node runs already meet min area via
-    # the grow and extend_min_area passes.
+    # A single-node run is a landing in a via stack, which gets a min-area
+    # rect, since a zero-length path emits no metal.
     for (layer, xi), y_tracks in vert_runs.items():
+        half_w = cfg.metals[layer].width // 2
+        land_half = cfg.metals[layer].land_half
         for y0, y1 in runs(y_tracks):
             if y0 != y1:
-                path(metal_layer[layer], Vec2I(xi * x_pitch, y0 * y_pitch),
+                path(layer, Vec2I(xi * x_pitch, y0 * y_pitch),
                     Vec2I(xi * x_pitch, y1 * y_pitch))
                 continue
-            layout % LayoutRect(layer=metal_layer[layer], rect=Rect4I(
-                xi * x_pitch - cfg.strap_half_w, y0 * y_pitch - cfg.land_half_h,
-                xi * x_pitch + cfg.strap_half_w, y0 * y_pitch + cfg.land_half_h))
+            put(layer, Rect4I(
+                xi * x_pitch - half_w, y0 * y_pitch - land_half,
+                xi * x_pitch + half_w, y0 * y_pitch + land_half))
     for (layer, yi), x_tracks in horiz_runs.items():
+        half_w = cfg.metals[layer].width // 2
+        land_half = cfg.metals[layer].land_half
         for x0, x1 in runs(x_tracks):
             if x0 != x1:
-                path(metal_layer[layer], Vec2I(x0 * x_pitch, yi * y_pitch),
+                path(layer, Vec2I(x0 * x_pitch, yi * y_pitch),
                     Vec2I(x1 * x_pitch, yi * y_pitch))
                 continue
-            layout % LayoutRect(layer=metal_layer[layer], rect=Rect4I(
-                x0 * x_pitch - cfg.land_half_h, yi * y_pitch - cfg.strap_half_w,
-                x0 * x_pitch + cfg.land_half_h, yi * y_pitch + cfg.strap_half_w))
-    for xi, yi, layer_pair in vias:
-        layout % LayoutRect(layer=via_layer[layer_pair], rect=Rect4I(
-            xi * x_pitch - cfg.via_half, yi * y_pitch - cfg.via_half,
-            xi * x_pitch + cfg.via_half, yi * y_pitch + cfg.via_half))
+            put(layer, Rect4I(
+                x0 * x_pitch - land_half, yi * y_pitch - half_w,
+                x0 * x_pitch + land_half, yi * y_pitch + half_w))
+    for xi, yi, upper in vias:
+        half = cfg.cuts[upper].half
+        vx, vy = xi * x_pitch, yi * y_pitch
+        layout % LayoutRect(layer=stack.cuts[upper], rect=Rect4I(
+            vx - half, vy - half, vx + half, vy + half))
+        for layer, pad in ((upper - 1, cfg.metals[upper - 1].pad_above),
+                (upper, cfg.metals[upper].pad_below)):
+            if pad is None:
+                continue
+            cross_half, along_half = pad
+            dx, dy = ((cross_half, along_half) if layer in VERT
+                else (along_half, cross_half))
+            put(layer, Rect4I(vx - dx, vy - dy, vx + dx, vy + dy))
     term_via = term_via or {}
-    # dict.fromkeys: two terminals of one net may share an access node, so its
-    # via stack is emitted once.
-    for node in dict.fromkeys(term_m2):   # Via1 from the Metal1 pin up to Metal2
+    m2 = cfg.metals[M2]
+    via1_half = cfg.cuts[M2].half
+    m2_half_w = m2.width // 2
+
+    def sub_via(via_x, via_y, land):
+        # The sub-via cut and the Metal1 landing it shares with Via1.
+        half = cfg.cuts[M1].half
+        layout % LayoutRect(layer=stack.cuts[M1], rect=Rect4I(
+            via_x - half, via_y - half, via_x + half, via_y + half))
+        layout % LayoutRect(layer=stack.metals[M1], rect=land)
+
+    def term_m2_pad(via_x, via_y):
+        if m2.pad_below is None:
+            return
+        cross_half, along_half = m2.pad_below
+        put(M2, Rect4I(
+            via_x - cross_half, via_y - along_half,
+            via_x + cross_half, via_y + along_half))
+
+    # Two terminals of one net may share an access node.
+    for node in dict.fromkeys(term_m2):
         xi, yi, _layer = node
         if node in term_via:
-            # Off-track pin (no track lands inside it): drop the via on the pin at
-            # via_x and jog to track xi with a short Metal2 segment. The pin's own
-            # metal gives the Via1 endcap, so no Metal1 landing is added (it would
-            # notch the pin and break Metal1 spacing).
+            # Off-track pin: the via sits on the pin, with a Metal2 jog to the
+            # track. The pin gives the endcap, so a Metal1 landing is added
+            # only on the sub-layer.
             via_x, via_y = term_via[node]
-            layout % LayoutRect(layer=stack.via1, rect=Rect4I(
-                via_x - cfg.via_half, via_y - cfg.via_half,
-                via_x + cfg.via_half, via_y + cfg.via_half))
+            if node in sub_set:
+                sub_via(via_x, via_y, (term_land or {})[node])
+            term_m2_pad(via_x, via_y)
+            layout % LayoutRect(layer=stack.cuts[M2], rect=Rect4I(
+                via_x - via1_half, via_y - via1_half,
+                via_x + via1_half, via_y + via1_half))
             lo, hi = min(via_x, xi * x_pitch), max(via_x, xi * x_pitch)
-            layout % LayoutRect(layer=stack.m2, rect=Rect4I(
-                lo - cfg.strap_half_w, via_y - cfg.land_half_h,
-                hi + cfg.strap_half_w, via_y + cfg.land_half_h))
+            put(M2, Rect4I(
+                lo - m2_half_w, via_y - m2.land_half,
+                hi + m2_half_w, via_y + m2.land_half))
         else:
             via_x, via_y = xi * x_pitch, yi * y_pitch
-            layout % LayoutRect(layer=stack.via1, rect=Rect4I(
-                via_x - cfg.via_half, via_y - cfg.via_half,
-                via_x + cfg.via_half, via_y + cfg.via_half))
-            # Metal1 endcap landing (merges with the cell pin) so the via meets the
-            # 50 nm endcap rule (V1.c1) even on short foundry pins. access_nodes
-            # shapes it along the pin's enclosing axis so it never notches a
-            # neighbouring cell pin.
-            land = (term_land or {}).get(node, (
-                via_x - cfg.strap_half_w, via_y - cfg.m1_land_half_h,
-                via_x + cfg.strap_half_w, via_y + cfg.m1_land_half_h))
-            layout % LayoutRect(layer=stack.m1, rect=Rect4I(*land))
+            if node in sub_set:
+                sub_via(via_x, via_y, (term_land or {})[node])
+            term_m2_pad(via_x, via_y)
+            layout % LayoutRect(layer=stack.cuts[M2], rect=Rect4I(
+                via_x - via1_half, via_y - via1_half,
+                via_x + via1_half, via_y + via1_half))
+            # The Metal1 landing gives the endcap on short pins.
+            land = (term_land or {}).get(node)
+            if land is None:
+                half_w, half_h = cfg.metals[M1].pad_above
+                land = Rect4I(via_x - half_w, via_y - half_h,
+                    via_x + half_w, via_y + half_h)
+            layout % LayoutRect(layer=stack.metals[M1], rect=land)
 
+    # Two pieces of a net closer than the spacing form a notch: fill the gap
+    # with metal at least wire wide.
+    mgrid = cfg.manufacturing_grid
+
+    def filler_span(lo, hi, a_lo, a_hi, b_lo, b_hi, wmin):
+        gap = lo - hi   # positive when the axes do not overlap
+        if gap > 0:
+            g = max(20, (wmin - gap + 1) // 2 + 10)
+            g = -(-g // mgrid) * mgrid
+            return hi - g, lo + g
+        span_lo, span_hi = lo, hi
+        short = wmin - (hi - lo)
+        if short > 0:
+            grow_lo = min(lo - min(a_lo, b_lo), -(-short // 2))
+            grow_lo = grow_lo // mgrid * mgrid
+            span_lo -= grow_lo
+            grow_hi = min(max(a_hi, b_hi) - hi, short - grow_lo)
+            grow_hi = -(-grow_hi // mgrid) * mgrid
+            span_hi += grow_hi
+        return span_lo, span_hi
+
+    for layer, rects in net_metal.items():
+        space = cfg.metals[layer].space
+        wmin = cfg.metals[layer].width
+        for i in range(len(rects)):
+            a = rects[i]
+            for j in range(i + 1, len(rects)):
+                b = rects[j]
+                gx0, gx1 = max(a.lx, b.lx), min(a.ux, b.ux)
+                gy0, gy1 = max(a.ly, b.ly), min(a.uy, b.uy)
+                dgx, dgy = max(0, gx0 - gx1), max(0, gy0 - gy1)
+                if dgx * dgx + dgy * dgy >= space * space:
+                    continue   # euclidean spacing satisfied
+                if dgx == 0 and dgy == 0:
+                    continue   # touching or overlapping already
+                fx0, fx1 = filler_span(gx0, gx1, a.lx, a.ux, b.lx, b.ux,
+                    wmin)
+                fy0, fy1 = filler_span(gy0, gy1, a.ly, a.uy, b.ly, b.uy,
+                    wmin)
+                layout % LayoutRect(layer=stack.metals[layer],
+                    rect=Rect4I(fx0, fy0, fx1, fy1))
+
+
+
+def insert_well_taps(slots: dict[str, place.RowSlot],
+        cells: dict[str, LeafCell], tap_distance: int, tap_w: int
+        ) -> tuple[dict[str, place.RowSlot], dict[str, place.RowSlot], int]:
+    """Re-abut each row with a tap cell before any run of cells would exceed
+    ``tap_distance``, and at least one per row. Returns the tap slots, the
+    shifted cell slots and the widest row."""
+    by_row = {}
+    for name, slot in slots.items():
+        by_row.setdefault(slot.row, []).append((slot.pos.x, name))
+    new_slots = {}
+    tap_slots = {}
+    packed_w = 0
+    k = 0
+    for row, entries in sorted(by_row.items()):
+        entries.sort()
+        row_y = slots[entries[0][1]].pos.y
+        orient = slots[entries[0][1]].orient
+        x = 0
+        since = 0
+        tapped = False
+        for _x, name in entries:
+            w = cells[name].width
+            if since + w > tap_distance:
+                tap_slots[f"welltap{k}"] = place.RowSlot(Vec2I(x, row_y),
+                    orient, row)
+                k += 1
+                x += tap_w
+                since = 0
+                tapped = True
+            new_slots[name] = place.RowSlot(Vec2I(x, row_y), orient, row)
+            x += w
+            since += w
+        if not tapped:
+            tap_slots[f"welltap{k}"] = place.RowSlot(Vec2I(x, row_y), orient,
+                row)
+            k += 1
+            x += tap_w
+        packed_w = max(packed_w, x)
+    return tap_slots, new_slots, packed_w
 
 
 @public
-@dataclass(frozen=True)
-class PnrResult:
-    """Everything one place-and-route run decided, beyond the geometry.
+def place_rows(schematic: Schematic, layout: Layout, spec: RoutingSpec, *,
+        rows: int | None = None, width: int | None = None,
+        utilization: float = 0.9, aspect: float = 1.0,
+        tap: Cell | None = None, tap_distance: int = 0,
+        is_leaf: Callable[[Cell], bool] = is_extlibrary_leaf):
+    """Place the schematic's leaf cells in abutted rows and draw the die.
 
-    The geometry itself lands in the caller's layout. A test or a report wants
-    the decisions behind it.
-
-    Args:
-        cfg: the :class:`GridConfig` variant the floorplan settled on, with the
-            ``n_rows`` that finally routed.
-        pins: ``{inst: {pin: [Rect4I]}}``, the die-coordinate pin rectangles
-            derived from the placed instances. The placement itself lives on
-            the layout's LayoutInstances.
-        routing: the :class:`~.route.RoutingResult` for the signal nets.
-        die_w: the die width in nm, which the rails are padded flush to.
-        taps: the power-mesh tap columns, empty when no mesh was emitted.
-    """
-    cfg: GridConfig
-    pins: dict
-    routing: object
-    die_w: int
-    taps: tuple
-
-
-@public
-def place_and_route(schematic, layout, *, grid, routing_spec, pin_rects,
-        is_leaf=is_extlibrary_leaf, port_edges=None):
-    """Place + route a schematic of Metal1-only leaf cells into ``layout``.
-
-    The caller owns both sides of the boundary: ``schematic`` is read,
-    ``layout`` is written and never frozen here. Every PDK-specific input is an
-    explicit keyword parameter, so no layer, pitch or DRC dimension is baked
-    into this module. The layout's LayoutInstances are the engine's placement
-    representation: created once up front, their positions updated on every
-    floorplan attempt, with the pin geometry the router works on derived from them.
-
-    layout::
-
-        viewgen layout(self) -> Layout:
-            place_and_route(self.schematic, ., grid=ihp130.grid,
-                routing_spec=ihp130.SG13G2().default_routing_spec,
-                pin_rects=lef_pin_rects(ihp130.pdk().stdcell_lef, "Metal1"))
+    The cells are ordered for short wires and folded into rows packed from
+    the left, every second row mirrored to share a rail. The die is a
+    ``prBoundary`` rect at the origin, a whole number of sites wide. Without
+    ``rows`` and ``width``, its area is the cell area over ``utilization``,
+    shaped towards ``aspect`` (height over width), and it is at least as wide
+    as the widest row and as one escape column per port.
 
     Args:
-        schematic: the :class:`Schematic` to lay out, flattened to leaf cells.
-        layout: the mutable, empty :class:`Layout` the geometry is emitted
-            into. Freezing it is the caller's (or the viewgen's) job.
-        grid: the routing grid + emitted geometry (:class:`GridConfig`), e.g.
-            :data:`ordec.lib.ihp130.grid`.
-        routing_spec: the PDK's :class:`RoutingSpec`. The engine binds its
-            routing codes to the spec's nine lowest ``route_id`` layers (see
-            ``stack_from_spec``) and emits on those.
-        pin_rects: ``{cell_name: {pin: [(x0, y0, x1, y1), ...]}}`` giving each
-            leaf cell's per-pin Metal1 rectangles, in nm, e.g. from
-            :func:`lef_pin_rects`.
-        is_leaf: callable ``cell -> bool``, true for a routing leaf placed
-            as-is, false for a composite the engine flattens. Defaults to
-            :func:`is_extlibrary_leaf`, since foundry leaves come from an
-            external library. Pass a predicate only for an unusual setup,
-            e.g. a hand-drawn pin-metal-only cell placed as a leaf.
-        port_edges: ``{port net: 'top' or 'bottom'}`` naming the edge each port
-            leaves by. This is normally the parent's decision, since only the
-            parent knows what sits above and below the block. A net left out
-            falls back to the edge its own terminals sit nearer, which is
-            uninformed about the parent. A key naming no port of this block is
-            rejected rather than ignored.
-
-    Returns:
-        The :class:`PnrResult` with the run's decisions.
-
-    Raises:
-        PinAccessError: a pin is unreachable on the grid. This is permanent, so
-            no retry is attempted.
-        ValueError: the layout already holds geometry, an instance is no
-            standard cell, or the netlist breaks a supply assumption.
-        RuntimeError: the routing did not converge at the largest floorplan
-            tried.
+        width: the die width in nm.
+        tap: a well-tap cell, placed so that no run of cells exceeds
+            ``tap_distance`` (nm).
+        is_leaf: true for a cell placed as-is, false for a composite to
+            flatten. A leaf needs an ``abstract`` view.
     """
-    cfg = grid
-    stack = stack_from_spec(routing_spec)
+    if (tap is None) != (tap_distance == 0):
+        raise ValueError("well-tap insertion needs both tap and tap_distance, "
+            "or neither")
     cell = schematic.cell   # for the error messages only
-    check_layout_empty(layout, cell)
-    check_layout_layers(layout, stack, cell)
-    cells, nets = extract(schematic, pin_rects, is_leaf, cfg)
+    if any(True for _ in layout.all(LayoutInstance)):
+        raise ValueError(f"the layout of {cell} already holds placed "
+            "instances, and place_rows places all of them")
+    blk = read_block(schematic, layout, spec, is_leaf)
+    cfg, cells, nets = blk.cfg, blk.cells, blk.nets
+    total_w = sum(c.width for c in cells.values())
+    core_area = total_w * cfg.row_height / utilization
+    if rows is None:
+        rows = max(1, round((core_area * aspect) ** 0.5 / cfg.row_height))
+    cfg = replace(cfg, n_rows=rows)
+    order = place.order_cells_sa(cells, nets, cfg)
+    slots, packed_w = place.place_rows(cells, order, cfg)
+    # Wide cells can leave the last rows empty, which the die drops.
+    rows = 1 + max(slot.row for slot in slots.values())
+    tap_slots = {}
+    if tap is not None:
+        tap_w = leaf_cell(tap, blk.stack, cfg.supply_pin_names)[0].width
+        tap_slots, slots, packed_w = insert_well_taps(slots, cells,
+            tap_distance, tap_w)
+    if width is None:
+        ports = sum(1 for net_name, net in nets.items()
+            if net.port_pin is not None
+                and net_name not in cfg.supply_net_names)
+        width = max(round(core_area / (rows * cfg.row_height)),
+            (ports - 1) * cfg.x_pitch, packed_w)
+    elif width < packed_w:
+        raise ValueError(f"the die width {width} is below the widest row of "
+            f"{packed_w} nm")
+    site = cfg.x_pitch * cfg.metals[M2].track_mult
+    die_w = -(-width // site) * site
 
-    # Rail abutment shorts every VDD rail in the block together (likewise VSS),
-    # so the engine supports exactly one net per supply pin. It must also carry
-    # the profile's conventional name, since supply handling is keyed off it.
-    # Anything else would produce a layout that silently merges nets.
-    for pname, expected in ((cfg.vdd_pin, cfg.vdd_net), (cfg.vss_pin, cfg.vss_net)):
-        domains = sorted({net_name for net_name, net in nets.items()
-            if any(p == pname for _i, p in net.terminals)})
-        if len(domains) > 1:
-            raise ValueError(f"nets {domains} all drive {pname} pins. Rail "
-                "abutment would short them together, and the engine supports "
-                "only one supply domain")
-        if domains and domains[0] != expected:
-            raise ValueError(f"the net on the {pname} pins is named "
-                f"{domains[0]!r}, but the engine requires {expected!r}")
+    for name in cells:
+        slot = slots[name]
+        setattr(layout, name, LayoutInstance(ref=cells[name].cell.layout,
+            pos=slot.pos, orient=slot.orient))
+    for name, slot in tap_slots.items():
+        setattr(layout, name, LayoutInstance(ref=tap.layout,
+            pos=slot.pos, orient=slot.orient))
+    layout % LayoutRect(layer=blk.stack.layer_set.prBoundary,
+        rect=Rect4I(0, 0, die_w, rows * cfg.row_height))
 
-    signal_nets = {net_name: net for net_name, net in nets.items()
-        if len(net.terminals) >= 2 and net_name not in cfg.supply_net_names}
-    # A signal pin tied to a supply (e.g. an inactive preset/clear input held
-    # high) shows up as an extra terminal on the supply net. The rails carry
-    # power by abutment, not routing, so connect each such pin to its own cell's
-    # rail with a short routed net, otherwise the input is left floating.
-    for supply_net, supply_pin in ((cfg.vdd_net, cfg.vdd_pin),
-            (cfg.vss_net, cfg.vss_pin)):
-        net = nets.get(supply_net)
-        if net is None:
-            continue
-        for iname, pname in net.terminals:
-            if pname not in cfg.supply_pin_names:
-                tie_name = f'_tie_{supply_net}_{iname}_{pname}'
-                signal_nets[tie_name] = NetInfo(tie_name,
-                    [(iname, pname), (iname, supply_pin)])
 
-    # A 1-terminal port (an output driven by one cell, or an input feeding one)
-    # is not otherwise routed. Add it so it gets a Metal4 escape too, otherwise
-    # the parent would stack through this block's dense Metal2/Metal3 to reach it.
-    for net_name, net in nets.items():
-        if (net.port_pin is not None and net_name not in signal_nets
-                and net_name not in cfg.supply_net_names):
-            signal_nets[net_name] = net
+@public
+def fill_rows(layout: Layout, fillers: list[Cell]):
+    """Close every row to the die edge with filler cells, which keep the rails
+    and wells continuous. Call it after :func:`stripes`, which may widen the
+    die."""
+    die_w = core(layout).rect.ux
+    by_width = {cell_boundary(f).width: f for f in fillers}
+    row_end = {}   # row -> (end, y, orient)
+    for inst in layout.all(LayoutInstance):
+        size = cell_boundary(inst.ref.cell)
+        row = inst.pos.y // size.height - (inst.orient == D4.MX)
+        end = inst.pos.x + size.width
+        if end > row_end.get(row, (0,))[0]:
+            row_end[row] = (end, inst.pos.y, inst.orient)
+    for row, (x, y, orient) in sorted(row_end.items()):
+        for w in sorted(by_width, reverse=True):
+            while die_w - x >= w:
+                setattr(layout, f"fill_{row}_{x}", LayoutInstance(
+                    ref=by_width[w].layout, pos=Vec2I(x, y), orient=orient))
+                x += w
+        if x != die_w:
+            raise ValueError(f"the filler cells (widths {sorted(by_width)}) "
+                f"cannot tile the {die_w - x} nm tail of row {row}")
 
-    # Signal ports get a Metal4 escape (see route_nets) so the parent can land
-    # on them without colliding with this block's internal Metal2/Metal3.
+
+@public
+def route(schematic: Schematic, layout: Layout, spec: RoutingSpec, *,
+        top_layer: Layer | None = None,
+        port_edges: dict[Pin, D4] | None = None,
+        is_leaf: Callable[[Cell], bool] = is_extlibrary_leaf):
+    """Route the signal nets and pin the ports.
+
+    Every rect already in the layout is fixed metal the routing keeps clear
+    of. Each signal port leaves by a pad on a die edge, and a supply port
+    without a pin yet is pinned on a rail. Call it after :func:`fill_rows`.
+    A block of several rows needs stripes.
+
+    Args:
+        top_layer: the topmost metal to route on, the third to fifth from the
+            pin-access metal up.
+        port_edges: the die side (North, South, East or West) each symbol pin
+            leaves by. A port left out leaves by its nearest edge.
+    """
+    blk = read_block(schematic, layout, spec, is_leaf, top_layer)
+    stack, cells, nets = blk.stack, blk.cells, blk.nets
+    edges = None
+    if port_edges is not None:
+        net_of = {net.port_pin: net_name for net_name, net in nets.items()
+            if net.port_pin is not None}
+        unknown = [pin.full_path_str() for pin in port_edges
+            if pin not in net_of]
+        if unknown:
+            raise ValueError(f"port_edges names {unknown}, which are no ports "
+                f"of {schematic.cell}")
+        edges = {net_of[pin]: side for pin, side in port_edges.items()}
+    die = core(layout).rect
+    die_w = die.ux
+    cfg = replace(blk.cfg, n_rows=die.uy // blk.cfg.row_height)
+    xmax = die_w // cfg.x_pitch
+    leaves, pins, rows = placed(layout, blk)
+
+    ends = dict.fromkeys(range(cfg.n_rows), 0)
+    for inst in layout.all(LayoutInstance):
+        name = inst.full_path_str()
+        ends[rows[name]] = max(ends.get(rows[name], 0),
+            inst.pos.x + leaves[name].width)
+    short = [row for row, end in ends.items() if end != die_w]
+    if short:
+        raise ValueError(f"rows {short} end short of the {die_w} nm die "
+            "edge, so their rails and wells are open. fill_rows closes them")
+    if cfg.n_rows >= 2 and not stripe_levels(layout, stack,
+            supply_ports(blk)):
+        raise ValueError("a multi-row block needs stripes: without them its "
+            "inner rails would float")
+
+    for shape_type in (LayoutPoly, LayoutPath):
+        if any(True for _ in layout.all(shape_type)):
+            raise ValueError(f"the layout holds a {shape_type.__name__}, "
+                "but route takes only rects as fixed metal, and it runs once")
+    level_of = {metal.nid: lvl
+        for lvl, metal in enumerate(stack.metals[:M5 + 1])}
+    fixed = {lvl: [] for lvl in level_of.values()}
+    for r in layout.all(LayoutRect):
+        if r.layer.nid in level_of:
+            fixed[level_of[r.layer.nid]].append(r.rect)
+    blocked = frozenset(router.shape_blockage(
+        {lvl: fixed[lvl] for lvl in (M2, M3, M4, M5)}, cfg, xmax))
+
+    signal_nets = routed_nets(nets, cfg)
     port_nets = {net_name for net_name, net in signal_nets.items()
         if net.port_pin is not None}
 
-    # The layout's LayoutInstances are the engine's placement representation:
-    # one node per leaf, created here, its position and orientation updated on
-    # every floorplan attempt below.
-    insts = {}
-    for name, leaf in cells.items():
-        setattr(layout, name, LayoutInstance(ref=leaf.cell.layout,
-            pos=Vec2I(0, 0), orient=D4.R0))
-        insts[name] = layout[name]
+    term_net = {}
+    for net_name, net in nets.items():
+        for iname, pname in net.terminals:
+            term_net[(iname, pname)] = net_name
+    supply_net = dict(zip(cfg.supply_pin_names, cfg.supply_net_names))
 
-    # Floorplan: pick the row count from the target aspect over the core area
-    # (cell_area / utilization), then add rows until the channel routes. The die
-    # width is max(floorplan target, balanced partition width), so the cells always
-    # fit and the die stays tight. Utilization sets the area and the aspect sets
-    # the shape.
-    total_w = sum(cells[n].width for n in cells)
-    core_area = total_w * cfg.row_height / cfg.target_util
-    row_height, x_pitch = cfg.row_height, cfg.x_pitch
-    base = max(1, round((core_area * cfg.target_aspect) ** 0.5 / row_height))
-    # Mesh tap columns cannot host port escapes, so a pad-limited die needs
-    # proportionally more columns.
-    escape_cols = len(port_nets)
-    if cfg.power_mesh:
-        escape_cols = escape_cols * cfg.mesh_tap_pitch // (cfg.mesh_tap_pitch - 1) + 1
-    for i, nrows in enumerate(range(base, base + 5)):
-        cfg = replace(cfg, n_rows=nrows)
-        order = place.order_cells_sa(cells, nets, cfg)
-        slots, packed_w = place.place_rows(cells, order, cfg)
-        for name, slot in slots.items():
-            insts[name].update(pos=Vec2I(*slot.pos), orient=slot.orient)
-        rows = {name: slot.row for name, slot in slots.items()}
-        # Derived from the placed instances, not from the placer's output, so
-        # the layout stays the sole holder of the placement.
-        pins = {name: place.transform_pins(cells[name].pins,
-            (node.pos.x, node.pos.y), node.orient)
-            for name, node in insts.items()}
-        # Die width: the floorplan target, the widest packed row, or (like a
-        # pad-limited chip) the top-edge port pads, one escape column each.
-        die_w = -(-max(round(core_area / (nrows * row_height)), packed_w,
-            (escape_cols - 1) * x_pitch) // x_pitch) * x_pitch
-        xmax = die_w // x_pitch
-        # The power mesh needs >= 2 rails per supply to stitch, like the side
-        # straps. A single-row block keeps its one shared rail per supply.
-        # Its tap columns are chosen around the pin accesses this placement
-        # forces: a tap that invalidates a terminal's every access candidate
-        # deadlocks the rip-up loop (the terminal cannot negotiate away).
-        mesh = cfg.power_mesh and nrows >= 2
-        if mesh:
-            taps = route.mesh_tap_columns(cfg, xmax,
-                route.tap_avoid_columns(signal_nets, pins, cfg))
-            blocked = route.mesh_blocked_nodes(cfg, xmax, taps)
-        else:
-            taps, blocked = (), frozenset()
-        try:
-            routing = route.route_nets(
-                signal_nets, pins, cfg, xmax, port_nets, blocked, taps,
-                port_edges)
-            break
-        except PinAccessError:
-            raise   # permanent: more rows cannot make a pin reachable
-        except RuntimeError:
-            if i == 4:
-                raise
+    # The Metal1 an access landing must clear or merge with, by net. On an
+    # access sub-layer, signal pins are below Metal1 and do not count.
+    m1_shapes = [(rect, None) for rect in fixed[M1]]
+    for inst in layout.all(LayoutInstance):
+        name = inst.full_path_str()
+        for pname, rects in pins[name].items():
+            if (cfg.cuts[M1] is not None
+                    and pname not in cfg.supply_pin_names
+                    and (name, pname) not in blk.direct_pins):
+                continue
+            snet = term_net.get((name, pname), supply_net.get(pname))
+            for rect in rects:
+                m1_shapes.append((rect, snet))
+        obs = place.transform_pins({'o': leaves[name].obs}, inst.pos,
+            inst.orient)['o']
+        for rect in obs:
+            m1_shapes.append((rect, None))
+
+    routing = router.route_nets(signal_nets, pins, cfg, xmax, port_nets,
+        blocked, fixed[M2], edges, m1_shapes, blk.direct_pins)
     if cfg.min_area_pass:
-        route.extend_min_area(routing.nets, cfg, xmax,
+        router.extend_min_area(routing.nets, cfg, xmax,
             blocked | routing.reserved)
 
-    # Emit routing directly with concrete coordinates (no constraint solver, so
-    # it scales to hundreds of nets).
     for net_name, (edges, term_m2) in routing.nets.items():
         emit_net_direct(layout, stack, edges, term_m2, cfg,
-            routing.term_via.get(net_name), routing.term_land.get(net_name))
-
-    # Pad every row's rail out to the die width so the block is a flush rectangle
-    # (like filler cells) and the right power strap ties into every rail.
-    pad_rails(layout, stack, pins, rows, die_w, cfg.supply_pin_names)
-    if cfg.n_rows >= 2:
-        emit_power_straps(layout, stack, pins, cfg, die_w)
-    if mesh:
-        emit_power_mesh(layout, stack, pins, cfg, die_w, taps)
-
-    emit_ports(layout, stack, nets, pins, routing, cfg)
-    return PnrResult(cfg=cfg, pins=pins, routing=routing, die_w=die_w,
-        taps=taps)
+            routing.term_via.get(net_name), routing.term_land.get(net_name),
+            routing.sub_nodes.get(net_name, ()))
+    emit_ports(layout, stack, nets, pins, routing, cfg, die_w)
 
 
-def check_layout_empty(layout, cell):
-    """Refuse to emit into a layout that already holds geometry.
-
-    The router knows nothing about shapes it did not place, so anything
-    already there is merged over without a spacing violation to show for it.
-    DRC stays clean and only LVS catches the short, which is the worst shape a
-    failure can take. Compose hand geometry with the placed block at the
-    parent level instead.
-
-    Args:
-        layout: the :class:`Layout` about to be emitted into.
-        cell: the cell being laid out, for the message.
-
-    Raises:
-        ValueError: the layout holds any node beyond its root.
-    """
-    existing = len(list(layout.subgraph.nodes)) - 1   # the root itself
-    if existing:
-        raise ValueError(
-            f"the layout of {cell} already holds {existing} node(s). "
-            "place_and_route emits into the whole layout and cannot see "
-            "geometry it did not place, so hand geometry belongs in a "
-            "separate cell composed with the placed block at the parent "
-            "level. Calling place_and_route twice fails here too")
-
-
-def check_layout_layers(layout, stack, cell):
-    """Bind the layout to this target's layer set, or reject a foreign one.
-
-    A viewgen root arrives without layers, since the viewgen machinery does not know
-    the PDK. A root that already carries a different stack would take this
-    engine's geometry on layers from another one.
-
-    Args:
-        layout: the :class:`Layout` about to be emitted into.
-        stack: the :class:`StackLayers` whose layers the engine emits on.
-        cell: the cell being laid out, for the message.
-
-    Raises:
-        ValueError: the layout is bound to a different layer set.
-    """
+def check_layout_layers(layout: Layout, stack: StackLayers, cell: Cell):
+    """Bind a layout without layers to the stack's, or reject a layout bound
+    to other layers."""
     if layout.ref_layers is None:
         layout.ref_layers = stack.layer_set
     elif layout.ref_layers != stack.layer_set:
@@ -759,244 +1039,395 @@ def check_layout_layers(layout, stack, cell):
             "the place-and-route target emits on")
 
 
-def emit_ports(layout, stack, nets, pins, routing, cfg):
-    """Expose every top-level port of the block as a pin on emitted geometry.
-
-    Args:
-        layout: the mutable :class:`Layout` to emit into.
-        stack: the :class:`StackLayers` for this PDK.
-        nets: ``{name: NetInfo}`` for the whole block (ports carry a pin).
-        pins: ``{inst: {pin: [Rect4I]}}``, for the supply rails.
-        routing: the :class:`~.route.RoutingResult`, for the signal escapes.
-        cfg: the routing grid + emitted geometry (:class:`GridConfig`).
-    """
-    # A signal port was escaped to the top or the bottom edge (route_nets):
-    # expose its pin on a Metal4 pad straddling that rail, out in the parent's
-    # channel, so the parent lands there without ever routing over the
-    # interior. (Fallback: an interior Metal4 pad if the escape reached no
-    # edge.) vdd/vss carry by rail abutment, so their port stays a Metal1 rail
-    # handle.
+def emit_ports(layout: Layout, stack: StackLayers, nets: dict[str, NetInfo],
+        pins: dict, routing: router.RoutingResult, cfg: GridConfig,
+        die_w: int):
+    """Pin every port: a signal port on a pad flush with its die edge, on
+    Metal4 at North and South and on Metal3 at West and East, and a supply
+    port without a pin on a rail."""
     x_pitch, y_pitch = cfg.x_pitch, cfg.y_pitch
-    top_abs = cfg.n_rows * cfg.row_height        # absolute y of the top rail
+    die_h = cfg.n_rows * cfg.row_height
+    inner = cfg.port_pad_inner
+    pinned = {lp.pin for lp in layout.all(LayoutPin)}
     for net_name, net in nets.items():
         if net.port_pin is None:
             continue
         if net_name in routing.nets:             # signal port
-            escape = routing.port_escape.get(net_name)
-            if escape is not None:               # edge pad, outside the rows
-                escape_x, edge = escape
-                track_x = escape_x * x_pitch
-                # The pad straddles its edge rail, reaching port_pad_inner into
-                # the block and port_pad_outer into the parent's channel.
-                rail_y = top_abs if edge == 'top' else 0
-                inner, outer = cfg.port_pad_inner, cfg.port_pad_outer
-                lo, hi = ((rail_y - inner, rail_y + outer) if edge == 'top'
-                    else (rail_y - outer, rail_y + inner))
-                port_rect = layout % LayoutRect(layer=stack.m4, rect=Rect4I(
-                    track_x - cfg.strap_half_w, lo,
-                    track_x + cfg.strap_half_w, hi))
-            else:                                # interior fallback pad
-                xi, yi, _ = routing.nets[net_name][1][0]
-                port_rect = layout % LayoutRect(layer=stack.m4, rect=Rect4I(
-                    xi * x_pitch - cfg.strap_half_w, yi * y_pitch - cfg.land_half_h,
-                    xi * x_pitch + cfg.strap_half_w, yi * y_pitch + cfg.land_half_h))
-        else:                                    # vdd/vss
-            # Expose on an actual supply pin: a signal pin tied to this rail (e.g. a
-            # held-high RESET_B on the vdd net) is also a terminal here, but the port
-            # belongs on the VDD/VSS rail, not on that tied pin (which would put the
-            # pad off-grid and on the wrong net).
+            track, edge = routing.port_escape[net_name]
+            if edge in (North, South):
+                track_x = track * x_pitch
+                half_w = cfg.metals[M4].width // 2
+                lo, hi = ((die_h - inner, die_h) if edge == North
+                    else (0, inner))
+                port_rect = layout % LayoutRect(layer=stack.metals[M4],
+                    rect=Rect4I(track_x - half_w, lo, track_x + half_w, hi))
+            else:
+                track_y = track * y_pitch
+                half_w = cfg.metals[M3].width // 2
+                lo, hi = ((die_w - inner, die_w) if edge == East
+                    else (0, inner))
+                port_rect = layout % LayoutRect(layer=stack.metals[M3],
+                    rect=Rect4I(lo, track_y - half_w, hi, track_y + half_w))
+        elif net.port_pin in pinned:              # supply on its stripes
+            continue
+        else:                                    # supply on a rail
+            # The rail, not a signal pin tied to the supply.
             iname, pname = next((i, p) for i, p in net.terminals
                 if p in cfg.supply_pin_names)
-            rail = largest_rect(pins[iname][pname])
-            if len(supply_rails(pins, pname)) >= 2:
-                # Supply with its own side strap (see emit_power_straps): expose it
-                # on the strap, lifted to Metal4, so a parent lands in the margin and
-                # never stacks onto an interior rail (which carries a block net).
-                strap_x = cfg.strap_vdd_x if pname == cfg.vdd_pin else cfg.strap_vss_x
-                rail_y_center = (rail.ly + rail.uy) // 2
-                via_half, half_w, land_half = (
-                    cfg.via_half, cfg.strap_half_w, cfg.land_half_h)
-                layout % LayoutRect(layer=stack.via2, rect=Rect4I(
-                    strap_x - via_half, rail_y_center - via_half,
-                    strap_x + via_half, rail_y_center + via_half))
-                layout % LayoutRect(layer=stack.m3, rect=Rect4I(
-                    strap_x - half_w, rail_y_center - land_half,
-                    strap_x + half_w, rail_y_center + land_half))
-                layout % LayoutRect(layer=stack.via3, rect=Rect4I(
-                    strap_x - via_half, rail_y_center - via_half,
-                    strap_x + via_half, rail_y_center + via_half))
-                port_rect = layout % LayoutRect(layer=stack.m4, rect=Rect4I(
-                    strap_x - half_w, rail_y_center - land_half,
-                    strap_x + half_w, rail_y_center + land_half))
-            else:
-                # Few rows: the boustrophedon shares this supply's single rail, so
-                # that one rail already ties the whole supply, so expose it
-                # directly.
-                port_rect = layout % LayoutRect(layer=stack.m1, rect=rail)
+            port_rect = layout % LayoutRect(layer=stack.metals[M1],
+                rect=largest_rect(pins[iname][pname]))
         port_rect.create_pin(net.port_pin)
 
 
-def largest_rect(rects):
-    """Return the largest-area rect among ``rects``.
-
-    Args:
-        rects: ``(x0, y0, x1, y1)`` rectangles (a pin may have several).
-
-    Returns:
-        The biggest one, which is a pin's rail or body rect.
-    """
+def largest_rect(rects: list[Rect4I]) -> Rect4I:
     return max(rects, key=lambda r: r.width * r.height)
 
 
 
-def supply_rails(pins, pname):
-    """Distinct rail spans for one supply, sorted bottom-to-top.
-
-    Rails are deduplicated where the boustrophedon shares one between adjacent
-    rows. A side strap is emitted only when there are two or more, since a
-    single shared rail already ties the whole supply.
-
-    Args:
-        pins: ``{inst: {pin: [Rect4I]}}`` die-coordinate pin rectangles.
-        pname: the supply pin name, e.g. ``'VDD'``.
-
-    Returns:
-        The sorted distinct ``(y0, y1)`` rail spans, in nm.
-    """
+def supply_rails(pins: dict, pname: str) -> list[tuple[int, int]]:
+    """The distinct y spans of the rails of one supply pin."""
     rails = set()
     for pin_rects in pins.values():
-        if pname in pin_rects:
+        if pin_rects.get(pname):
             rail = largest_rect(pin_rects[pname])
             rails.add((rail.ly, rail.uy))
     return sorted(rails)
 
 
-
-def pad_rails(layout, stack, pins, rows, die_w, supply_pins):
-    """Extend every row's supply rail rightward to a common die-width edge.
-
-    Like filler cells, this makes the block a flush rectangle and lets the
-    right-side power strap tap every row. Rows come out at slightly different
-    packed widths, so without this the shorter rows would not reach the strap.
-
-    Args:
-        layout: the mutable :class:`Layout` to emit into.
-        stack: the :class:`StackLayers` for this PDK's layers.
-        pins: ``{inst: {pin: [Rect4I]}}`` die-coordinate pin rectangles.
-        rows: ``{inst: row index}`` from the fold.
-        die_w: the die width to pad each rail out to, in nm.
-        supply_pins: the supply pin names (``cfg.supply_pin_names``).
-    """
-    rails = {}   # (row, supply) -> [x1, y0, y1]
-    for name, pin_rects in pins.items():
-        for supply in supply_pins:
-            if supply not in pin_rects:
-                continue
-            rect = largest_rect(pin_rects[supply])
-            key = (rows[name], supply)
-            existing = rails.get(key)
-            if existing is None:
-                rails[key] = [rect.ux, rect.ly, rect.uy]
-            else:
-                existing[0] = max(existing[0], rect.ux)
-    for (row, supply), (x1, y0, y1) in rails.items():
-        if x1 < die_w:
-            layout % LayoutRect(layer=stack.m1, rect=Rect4I(x1, y0, die_w, y1))
+def stripe_count(extent: int, width: int, pitch: int, spacing: int) -> int:
+    # Even, so both supplies get as many stripes, with half a spacing to each
+    # die edge.
+    n = 2 * max(1, round(extent / (2 * pitch)))
+    while n >= 2 and n * (width + spacing) > extent:
+        n -= 2
+    return n
 
 
-
-def emit_power_straps(layout, stack, pins, cfg, die_w):
-    """Form a power ring per supply from a vertical Metal2 strap on each side.
-
-    Each strap sits in the empty margin beside the cell area and taps every rail
-    through a short Metal1 extension and a Via1. The boustrophedon shares a rail
-    between adjacent rows, so the inner rails would otherwise float. The ring
-    ties them and halves rail IR drop. Skipped for a supply with one shared
-    rail, which already ties itself.
-
-    Args:
-        layout: the mutable :class:`Layout` to emit into.
-        stack: the :class:`StackLayers` for this PDK's layers.
-        pins: ``{inst: {pin: [Rect4I]}}`` die-coordinate pin rectangles.
-        cfg: the routing grid + geometry (:class:`GridConfig`).
-        die_w: the die width in nm. The right strap mirrors to it.
-    """
-    via_half = cfg.via_half
-    for pname, strap_left_x, strap_right_x in (
-            (cfg.vdd_pin, cfg.strap_vdd_x, die_w - cfg.strap_vdd_x),
-            (cfg.vss_pin, cfg.strap_vss_x, die_w - cfg.strap_vss_x)):
-        rails = supply_rails(pins, pname)
-        if len(rails) < 2:
-            continue
-        strap_y0, strap_y1 = rails[0][0], rails[-1][1]
-        for strap_x, edge in ((strap_left_x, 0), (strap_right_x, die_w)):
-            layout % LayoutRect(layer=stack.m2, rect=Rect4I(
-                strap_x - cfg.strap_half_w, strap_y0,
-                strap_x + cfg.strap_half_w, strap_y1))
-            for (rail_y0, rail_y1) in rails:
-                rail_y_center = (rail_y0 + rail_y1) // 2
-                # Metal1 tap from the strap across to the rail edge.
-                tap_x0, tap_x1 = ((strap_x - cfg.rail_ext, edge) if strap_x < edge
-                    else (edge, strap_x + cfg.rail_ext))
-                layout % LayoutRect(layer=stack.m1,
-                    rect=Rect4I(tap_x0, rail_y0, tap_x1, rail_y1))
-                layout % LayoutRect(layer=stack.via1, rect=Rect4I(
-                    strap_x - via_half, rail_y_center - via_half,
-                    strap_x + via_half, rail_y_center + via_half))
-
-
-
-def emit_power_mesh(layout, stack, pins, cfg, die_w, taps):
-    """Emit a Metal5 strap over every interior rail, stitched down at the taps.
-
-    With the side straps (:func:`emit_power_straps`) this forms a supply mesh.
-    Rail current no longer flows the full row length on thin Metal1 to reach a
-    side strap, which is what bounds IR drop as blocks grow wider. Interior
-    rails are shared between two abutted rows and carry the most current. The
-    strap sits on the rail line, where no signal can route (see
-    :func:`mesh_blocked_nodes`), so the mesh costs almost no routing capacity.
-
-    The straps stay strictly within the die. The margins beyond it and the strip
-    above the top rail belong to the block's interface, and the outermost rails
-    are already tied at both ends by the side straps, which the mesh reaches
-    through the rails themselves.
-
-    Args:
-        layout: the mutable :class:`Layout` to emit into.
-        stack: the :class:`StackLayers` for this PDK's layers.
-        pins: ``{inst: {pin: [Rect4I]}}`` die-coordinate pin rectangles.
-        cfg: the routing grid + geometry (:class:`GridConfig`).
-        die_w: the die width in nm.
-        taps: the tap column indices (:func:`mesh_tap_columns`).
-    """
-    via_half, half_w, land_half = cfg.via_half, cfg.strap_half_w, cfg.land_half_h
-    x_pitch = cfg.x_pitch
-    core_top = cfg.n_rows * cfg.row_height
-
-    def via_stack(x, y):
-        # Via stack from the Metal1 rail up to the Metal5 strap. The
-        # vertical-layer landings (Metal2, Metal4) stand upright, within the tap
-        # column mesh_blocked_nodes reserves. The Metal3 landing must lie flat,
-        # since upright it would reach into the horizontal tracks beside the
-        # rail and short any wire crossing the column.
-        cut = Rect4I(x - via_half, y - via_half, x + via_half, y + via_half)
-        upright = Rect4I(x - half_w, y - land_half, x + half_w, y + land_half)
-        flat = Rect4I(x - land_half, y - half_w, x + land_half, y + half_w)
-        layout % LayoutRect(layer=stack.via1, rect=cut)
-        layout % LayoutRect(layer=stack.m2, rect=upright)
-        layout % LayoutRect(layer=stack.via2, rect=cut)
-        layout % LayoutRect(layer=stack.m3, rect=flat)
-        layout % LayoutRect(layer=stack.via3, rect=cut)
-        layout % LayoutRect(layer=stack.m4, rect=upright)
-        layout % LayoutRect(layer=stack.via4, rect=cut)
-
+def rail_rows(pins: dict, cfg: GridConfig) -> dict[int, str]:
+    """The supply pin of the rail on each row boundary."""
+    rows = {}
     for pname in cfg.supply_pin_names:
-        for rail_y0, rail_y1 in supply_rails(pins, pname):
-            rail_y_center = (rail_y0 + rail_y1) // 2
-            if not 0 < rail_y_center < core_top:   # interior rails only
-                continue
-            layout % LayoutRect(layer=stack.m5, rect=Rect4I(
-                0, rail_y_center - cfg.mesh_half_w,
-                die_w, rail_y_center + cfg.mesh_half_w))
-            for xi in taps:
-                via_stack(xi * x_pitch, rail_y_center)
+        for y0, y1 in supply_rails(pins, pname):
+            rows[round((y0 + y1) / 2 / cfg.row_height)] = pname
+    return rows
+
+
+def fit_cuts(width: int, encl: int, via: ViaCut) -> int:
+    return 1 + max(0, (width - 2 * encl - via.cut) // via.cut_pitch)
+
+
+def tap_cuts_x(width: int, via: ViaCut) -> int:
+    return fit_cuts(width, via.encl_above, via)
+
+
+def tap_land_dims(cfg: GridConfig, level: int, width: int, via: ViaCut
+        ) -> tuple[int, int]:
+    """Half sizes (x, y) of a rail tap's top landing, which holds the cut row
+    under the stripe and the pads of the via below."""
+    span = via.cut + (tap_cuts_x(width, via) - 1) * via.cut_pitch
+    metal = cfg.metals[level - 1]
+    x_half, y_half = metal.land_half, metal.width // 2
+    if metal.pad_below is not None:
+        cross, along = metal.pad_below
+        x_half = max(x_half, along)
+        y_half = max(y_half, cross)
+    return (max(span // 2 + via.encl_below, x_half),
+        max(via.cut // 2 + via.encl_below, y_half))
+
+
+@public
+def stripes(schematic: Schematic, layout: Layout, spec: RoutingSpec,
+        layer: Layer, width: int, pitch: int, *,
+        is_leaf: Callable[[Cell], bool] = is_extlibrary_leaf):
+    """Add a layer of power stripes, alternating the two supplies at one pair
+    per ``pitch`` (nm).
+
+    Counting the pin-access metal as level 0, odd levels run vertically and
+    even ones horizontally. The first layer is vertical and taps the rails;
+    it widens the die where a block of several rows cannot fit two stripes,
+    so call it before :func:`fill_rows`. Each further call adds the layer
+    above the last. A layer that does not fit the die is left out, and so is
+    every layer above it. Every stripe carries a pin of its supply.
+    """
+    blk = read_block(schematic, layout, spec, is_leaf)
+    stack = blk.stack
+    bound = core(layout)
+    die_w, die_h = bound.rect.ux, bound.rect.uy
+    cfg = replace(blk.cfg, n_rows=die_h // blk.cfg.row_height)
+    ports = supply_ports(blk)
+    for pname, pin in ports.items():
+        if pin is None:
+            raise ValueError(f"the supply net of the {pname} pins is no port, "
+                "but the stripes carry its pin")
+    if layer not in stack.metals[1:]:
+        raise ValueError(f"the stripe layer {layer.full_path_str()} is no "
+            "metal above the pin-access metal in the routing spec")
+    lvl = stack.metals.index(layer)
+    vert = lvl % 2 == 1
+    spacing = spec_rule(spec, layer).route_wire_space
+    via = ViaCut.from_spec(spec, stack.cuts[lvl])
+    levels = stripe_levels(layout, stack, ports)
+    if not levels:
+        if not vert:
+            return   # left out, since the first layer was
+        if width < via.cut + 2 * via.encl_above:
+            raise ValueError(f"stripes {width} nm wide cannot enclose one "
+                "rail-tap via cut")
+        # Two stripes for a block of several rows, and in the routing window
+        # room for their corridors and a few escape columns.
+        need = 2 * (width + spacing) if cfg.n_rows >= 2 else 0
+        if lvl <= M5:
+            clearance = (width + cfg.metals[lvl].width) // 2 + spacing
+            need = max(need, 4 * clearance
+                + 3 * cfg.x_pitch * cfg.metals[M4].track_mult)
+        site = cfg.x_pitch * cfg.metals[M2].track_mult
+        if need > die_w:
+            die_w = -(-need // site) * site
+            bound.update(rect=Rect4I(0, 0, die_w, die_h))
+    else:
+        if lvl != max(levels) + 1:
+            raise ValueError(f"the next stripes layer is "
+                f"{stack.metals[max(levels) + 1].full_path_str()}, since each "
+                "layer connects to the one below it")
+        below = levels[lvl - 1]
+        below_width = below[0][1].height if vert else below[0][1].width
+        if (width < via.cut + 2 * via.encl_above
+                or below_width < via.cut + 2 * via.encl_below):
+            raise ValueError(f"stripes {width} nm wide and the "
+                f"{below_width} nm ones below cannot enclose one crossing via "
+                "cut")
+
+    extent = die_w if vert else die_h
+    n = stripe_count(extent, width, pitch, spacing)
+    if n < 2:
+        return   # left out, and the block keeps its self-tied rails
+    slot = extent / n
+    _leaves, pins, _rows = placed(layout, blk)
+    centers = []   # (supply pin name, center), an x if vert, else a y
+    if vert:
+        # On track columns, nudged off those where a rail tap would leave a
+        # pin no access, which deadlocks the routing.
+        x_pitch = cfg.x_pitch
+        xmax = die_w // x_pitch
+        avoid = router.tap_avoid_columns(routed_nets(blk.nets, cfg), pins,
+            cfg, blk.direct_pins)
+        if lvl <= M5:
+            lmult, loff = cfg.metals[lvl].track_mult, cfg.metals[lvl].track_off
+        else:
+            lmult, loff = 1, 0
+        col_margin = -(-(width // 2) // x_pitch)
+        col_sep = -(-(width + spacing) // x_pitch)
+        reach = max(1, round(slot / (2 * x_pitch)))
+        steps = max(1, reach // lmult)
+        prev_col = None
+        for k in range(n):
+            nominal = (round(slot * (k + 0.5) / x_pitch) - loff
+                + lmult // 2) // lmult * lmult + loff
+            lo = col_margin if prev_col is None else prev_col + col_sep
+            col = None
+            for delta in sorted((d * lmult
+                    for d in range(-steps, steps + 1)), key=abs):
+                cand = nominal + delta
+                if lo <= cand <= xmax - col_margin and cand not in avoid:
+                    col = cand
+                    break
+            if col is None:
+                raise router.CongestionError(f"power stripe {k} on "
+                    f"{layer.full_path_str()} found no usable track column")
+            prev_col = col
+            centers.append((cfg.supply_pin_names[k % 2], col * x_pitch))
+    else:
+        mg = cfg.manufacturing_grid
+        for k in range(n):
+            centers.append((cfg.supply_pin_names[k % 2],
+                round(slot * (k + 0.5) / mg) * mg))
+
+    via_layer = stack.cuts[lvl]
+    if not levels:
+        # A via stack from every rail of the stripe's net up to the stripe.
+        rails = rail_rows(pins, cfg)
+        cuts = tap_cuts_x(width, via)
+        span = via.cut + (cuts - 1) * via.cut_pitch
+        overhang = via.encl_above + via.cut // 2
+        for pname, xc in centers:
+            tap_rows = [r for r, owner in rails.items() if owner == pname]
+            y0 = -overhang if 0 in tap_rows else 0
+            y1 = die_h + overhang if cfg.n_rows in tap_rows else die_h
+            stripe = layout % LayoutRect(layer=layer,
+                rect=Rect4I(xc - width // 2, y0, xc + width // 2, y1))
+            stripe.create_pin(ports[pname])
+            for row in tap_rows:
+                y = row * cfg.row_height
+                # Landings stand upright on vertical layers and lie flat on
+                # horizontal ones, which keeps them off the tracks beside
+                # the rail. The top one holds the cut row.
+                for tap_lvl in range(1, lvl):
+                    metal = cfg.metals[tap_lvl]
+                    vh = cfg.cuts[tap_lvl].half
+                    layout % LayoutRect(layer=stack.cuts[tap_lvl],
+                        rect=Rect4I(xc - vh, y - vh, xc + vh, y + vh))
+                    half_w, land_half = metal.width // 2, metal.land_half
+                    if metal.pad_below is not None:
+                        # Pads of the via below and, unless topmost, above.
+                        cross, along = metal.pad_below
+                        if tap_lvl < lvl - 1:
+                            cross = max(cross, metal.pad_above[0])
+                            along = max(along, metal.pad_above[1])
+                        half_w = max(half_w, cross)
+                        land_half = max(land_half, along)
+                    if tap_lvl == lvl - 1:
+                        x_half, y_half = tap_land_dims(cfg, lvl, width, via)
+                        land = Rect4I(xc - x_half, y - y_half,
+                            xc + x_half, y + y_half)
+                    elif tap_lvl in VERT:
+                        land = Rect4I(xc - half_w, y - land_half,
+                            xc + half_w, y + land_half)
+                    else:
+                        land = Rect4I(xc - land_half, y - half_w,
+                            xc + land_half, y + half_w)
+                    layout % LayoutRect(layer=stack.metals[tap_lvl],
+                        rect=land)
+                for i in range(cuts):
+                    cx = xc - span // 2 + via.cut // 2 + i * via.cut_pitch
+                    layout % LayoutRect(layer=via_layer, rect=Rect4I(
+                        cx - via.cut // 2, y - via.cut // 2,
+                        cx + via.cut // 2, y + via.cut // 2))
+    else:
+        # A cut array at every same-net crossing with the layer below.
+        encl = max(via.encl_above, via.encl_below)
+        n_this = fit_cuts(width, encl, via)
+        n_below = fit_cuts(below_width, encl, via)
+        nx, ny = (n_this, n_below) if vert else (n_below, n_this)
+        span_x = via.cut + (nx - 1) * via.cut_pitch
+        span_y = via.cut + (ny - 1) * via.cut_pitch
+        for pname, c in centers:
+            half = width // 2
+            rect = (Rect4I(c - half, 0, c + half, die_h) if vert
+                else Rect4I(0, c - half, die_w, c + half))
+            stripe = layout % LayoutRect(layer=layer, rect=rect)
+            stripe.create_pin(ports[pname])
+            for below_pname, below_rect in below:
+                if below_pname != pname:
+                    continue
+                c_below = ((below_rect.ly + below_rect.uy) // 2 if vert
+                    else (below_rect.lx + below_rect.ux) // 2)
+                xc, yc = (c, c_below) if vert else (c_below, c)
+                for i in range(nx):
+                    for j in range(ny):
+                        cx = xc - span_x // 2 + via.cut // 2 \
+                            + i * via.cut_pitch
+                        cy = yc - span_y // 2 + via.cut // 2 \
+                            + j * via.cut_pitch
+                        layout % LayoutRect(layer=via_layer, rect=Rect4I(
+                            cx - via.cut // 2, cy - via.cut // 2,
+                            cx + via.cut // 2, cy + via.cut // 2))
+
+
+def emit_via_array(layout: Layout, via_layer: Layer, via: ViaCut,
+        x0: int, y0: int, x1: int, y1: int):
+    """A centered cut array that the metals enclose in the given region."""
+    encl = max(via.encl_above, via.encl_below)
+    nx = fit_cuts(x1 - x0, encl, via)
+    ny = fit_cuts(y1 - y0, encl, via)
+    cx0 = (x0 + x1) // 2 - (via.cut + (nx - 1) * via.cut_pitch) // 2
+    cy0 = (y0 + y1) // 2 - (via.cut + (ny - 1) * via.cut_pitch) // 2
+    for i in range(nx):
+        for j in range(ny):
+            cx = cx0 + i * via.cut_pitch
+            cy = cy0 + j * via.cut_pitch
+            layout % LayoutRect(layer=via_layer,
+                rect=Rect4I(cx, cy, cx + via.cut, cy + via.cut))
+
+
+@public
+def ring(schematic: Schematic, layout: Layout, spec: RoutingSpec,
+        h_layer: Layer, v_layer: Layer, width: int, offset: int, *,
+        is_leaf: Callable[[Cell], bool] = is_extlibrary_leaf):
+    """Wrap the core in a loop per supply, ``offset`` (nm) outside it, which
+    the stripes of ``h_layer`` and ``v_layer`` tie into.
+
+    The two layers are adjacent stripe layers, the horizontal segments on
+    ``h_layer``. The top segment of each loop carries a pin of its supply.
+    The die grows to the outer loop, so ring is the last step. A block
+    without stripes on ``v_layer`` gets no ring.
+    """
+    blk = read_block(schematic, layout, spec, is_leaf)
+    stack, cfg = blk.stack, blk.cfg
+    bound = core(layout)
+    die_w, die_h = bound.rect.ux, bound.rect.uy
+    ports = supply_ports(blk)
+    for layer in (h_layer, v_layer):
+        if layer not in stack.metals[1:]:
+            raise ValueError(f"the ring layer {layer.full_path_str()} is no "
+                "metal above the pin-access metal in the routing spec")
+    h_level, v_level = stack.metals.index(h_layer), stack.metals.index(v_layer)
+    if v_level % 2 != 1 or h_level % 2 != 0:
+        raise ValueError("the ring needs a vertical (odd) v_layer and a "
+            "horizontal (even) h_layer")
+    if abs(h_level - v_level) != 1:
+        raise ValueError("the ring's two layers must be adjacent, one via "
+            "joins them at the corners")
+    spacing = max(spec_rule(spec, h_layer).route_wire_space,
+        spec_rule(spec, v_layer).route_wire_space)
+    if offset < spacing:
+        raise ValueError("the ring's offset must be at least its spacing, so "
+            "the inner loop clears the core")
+    via = ViaCut.from_spec(spec, stack.cuts[max(h_level, v_level)])
+    levels = stripe_levels(layout, stack, ports)
+    # The corners carry the vertical stripes' supply around the loop.
+    if v_level not in levels:
+        return
+    v_stripes = levels[v_level]
+    h_stripes = levels.get(h_level, [])
+    spans = ([width] + [rect.width for _pname, rect in v_stripes]
+        + [rect.height for _pname, rect in h_stripes])
+    if min(spans) < via.cut + 2 * max(via.encl_above, via.encl_below):
+        raise ValueError("the ring and its stripe layers must be wide enough "
+            "for the corner via to keep its enclosure")
+
+    via_layer = stack.cuts[max(h_level, v_level)]
+    loops = {}
+    for k, pname in enumerate(cfg.supply_pin_names):
+        d_lo = offset + k * (width + spacing)
+        d_hi = d_lo + width
+        loops[pname] = (d_lo, d_hi)
+        top = layout % LayoutRect(layer=h_layer, rect=Rect4I(
+            -d_hi, die_h + d_lo, die_w + d_hi, die_h + d_hi))
+        layout % LayoutRect(layer=h_layer, rect=Rect4I(
+            -d_hi, -d_hi, die_w + d_hi, -d_lo))
+        layout % LayoutRect(layer=v_layer, rect=Rect4I(
+            -d_hi, -d_hi, -d_lo, die_h + d_hi))
+        layout % LayoutRect(layer=v_layer, rect=Rect4I(
+            die_w + d_lo, -d_hi, die_w + d_hi, die_h + d_hi))
+        top.create_pin(ports[pname])
+        for x0, y0 in ((-d_hi, die_h + d_lo), (die_w + d_lo, die_h + d_lo),
+                (-d_hi, -d_hi), (die_w + d_lo, -d_hi)):
+            emit_via_array(layout, via_layer, via,
+                x0, y0, x0 + width, y0 + width)
+
+    for pname, rect in v_stripes:   # vertical stripes reach the h segments
+        d_lo, d_hi = loops[pname]
+        xc = (rect.lx + rect.ux) // 2
+        half = min(rect.width, width) // 2
+        layout % LayoutRect(layer=v_layer, rect=Rect4I(
+            rect.lx, die_h, rect.ux, die_h + d_hi))
+        layout % LayoutRect(layer=v_layer, rect=Rect4I(
+            rect.lx, -d_hi, rect.ux, 0))
+        emit_via_array(layout, via_layer, via,
+            xc - half, die_h + d_lo, xc + half, die_h + d_hi)
+        emit_via_array(layout, via_layer, via,
+            xc - half, -d_hi, xc + half, -d_lo)
+    for pname, rect in h_stripes:   # horizontal stripes reach the v segments
+        d_lo, d_hi = loops[pname]
+        yc = (rect.ly + rect.uy) // 2
+        half = min(rect.height, width) // 2
+        layout % LayoutRect(layer=h_layer, rect=Rect4I(
+            die_w, rect.ly, die_w + d_hi, rect.uy))
+        layout % LayoutRect(layer=h_layer, rect=Rect4I(
+            -d_hi, rect.ly, 0, rect.uy))
+        emit_via_array(layout, via_layer, via,
+            die_w + d_lo, yc - half, die_w + d_hi, yc + half)
+        emit_via_array(layout, via_layer, via,
+            -d_hi, yc - half, -d_lo, yc + half)
+    margin = offset + 2 * width + spacing
+    bound.update(rect=Rect4I(-margin, -margin, die_w + margin, die_h + margin))
