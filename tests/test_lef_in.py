@@ -4,6 +4,7 @@
 import pytest
 
 from ordec.core import *
+from ordec.core.wire import ExportTable, encode_subgraph, wire_decode
 from ordec.extlibrary import ExtLibrary
 from ordec.lib import ihp130
 
@@ -23,6 +24,12 @@ def test_read_lef():
     assert inv.Y.pintype == PinType.Out
     assert inv.VSS.pintype == PinType.Inout
     assert inv.VDD.pintype == PinType.Inout
+    assert (inv.A.supply, inv.VDD.supply, inv.VSS.supply) \
+        == (None, PinSupply.Power, PinSupply.Ground)
+    # The supply crosses the wire to the web UI.
+    ept = ExportTable()
+    assert wire_decode(encode_subgraph(inv.subgraph, ept), ept).VDD.supply \
+        == PinSupply.Power
 
     abstract = lib["sg13g2_inv_1"].abstract
     a_rects = [(p.ref.layer, p.ref.rect) for p in abstract.all(LayoutPin) if p.pin == inv.A]

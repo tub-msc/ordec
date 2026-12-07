@@ -40,6 +40,15 @@ class PinType(Enum):
         return f'{self.__class__.__name__}.{self.name}'
 
 @public
+class PinSupply(Enum):
+    """The supply a pin carries, as LEF USE POWER and USE GROUND state it."""
+    Power = 'power'
+    Ground = 'ground'
+
+    def __repr__(self):
+        return f'{self.__class__.__name__}.{self.name}'
+
+@public
 class HAlign(Enum):
     Left = 1
     Right = 2
@@ -189,6 +198,8 @@ class Pin(Node):
     #: show in the detail view of the web UI.
     show_label = Attr(bool, default=True)
     show_arrow = Attr(bool, default=True) #: Whether the arrow indicating pintype is drawn at the pin.
+    #: The supply the pin carries, None for a signal pin.
+    supply = Attr(PinSupply)
 
     # Backwards compatibility: align was renamed to orient.
     def __new__(cls, align=None, **kwargs):

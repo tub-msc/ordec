@@ -54,6 +54,11 @@ def norm_direction(direction: Any) -> str:
     return 'inout'
 
 
+def norm_supply(use: Any) -> PinSupply | None:
+    return {'power': PinSupply.Power, 'ground': PinSupply.Ground}.get(
+        str(use).strip().lower())
+
+
 def dir_to_pintype(direction: str) -> PinType:
     if direction == 'input':
         return PinType.In
@@ -76,7 +81,7 @@ def macro_name(macro: dict[str, Any]) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
-def macro_pins(macro: dict[str, Any]) -> OrderedDict[str, tuple[str, int]]:
+def macro_pins(macro: dict[str, Any]) -> OrderedDict[str, tuple[str, int, PinSupply | None]]:
     m = norm_keymap(macro)
     pins_raw = m.get('pins')
     pins = OrderedDict()
@@ -84,7 +89,7 @@ def macro_pins(macro: dict[str, Any]) -> OrderedDict[str, tuple[str, int]]:
         for pin_name, pin_data in pins_raw.items():
             pin_data_norm = norm_keymap(pin_data if isinstance(pin_data, dict) else {})
             direction = norm_direction(pin_data_norm.get('direction', 'inout'))
-            pins[str(pin_name)] = (direction, 1)
+            pins[str(pin_name)] = (direction, 1, norm_supply(pin_data_norm.get('use')))
     elif isinstance(pins_raw, list):
         for pin_data in pins_raw:
             if not isinstance(pin_data, dict):
@@ -94,11 +99,11 @@ def macro_pins(macro: dict[str, Any]) -> OrderedDict[str, tuple[str, int]]:
             if not isinstance(pin_name, str) or not pin_name:
                 continue
             direction = norm_direction(pin_data_norm.get('direction', 'inout'))
-            pins[pin_name] = (direction, 1)
+            pins[pin_name] = (direction, 1, norm_supply(pin_data_norm.get('use')))
     return pins
 
 
-def lef_symbol_specs(lef_data: Any) -> OrderedDict[str, OrderedDict[str, tuple[str, int]]]:
+def lef_symbol_specs(lef_data: Any) -> OrderedDict[str, OrderedDict[str, tuple[str, int, PinSupply | None]]]:
     if not isinstance(lef_data, dict):
         raise LefReaderException("Unexpected LEF parse result: expected dict at top level.")
 
@@ -131,13 +136,14 @@ def lef_symbol_specs(lef_data: Any) -> OrderedDict[str, OrderedDict[str, tuple[s
     return symbol_specs
 
 
-def create_symbol(extlib: 'ExtLibrary', name: str, port_spec: OrderedDict[str, tuple[str, int]]) -> Symbol:
+def create_symbol(extlib: 'ExtLibrary', name: str, port_spec: OrderedDict[str, tuple[str, int, PinSupply | None]]) -> Symbol:
     sym = Symbol(cell=extlib[name])
     sym.one(SymbolAnnotation.key_idx.query(AnnotationKind.CellName)).value = name
-    for port_name, (direction, width) in port_spec.items():
+    for port_name, (direction, width, supply) in port_spec.items():
         pin_kwargs = {
             'pintype': dir_to_pintype(direction),
             'orient': dir_to_orient(direction),
+            'supply': supply,
         }
         if width == 1:
             sym[port_name] = Pin(**pin_kwargs)

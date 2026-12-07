@@ -82,7 +82,7 @@ from .rational import R
 from .geoprim import Vec2R, Vec2I, Rect4R, Rect4I, TD4R, TD4I, D4
 from .simarray import SimColumn, Quantity
 from .schema.base import PathEndType, SourceLocInfo, GdsLayer, RGBColor
-from .schema.schematic import PinType, SchemErrorType, AnnotationKind, HAlign, VAlign
+from .schema.schematic import PinType, PinSupply, SchemErrorType, AnnotationKind, HAlign, VAlign
 from .schema.report import ScaleType
 from .schema.simhier import SimType
 from .schema.lvs import LvsStatus, LvsItemType, LvsSide
@@ -131,6 +131,7 @@ ENUM_TAGS = {
     HAlign: 390025,
     VAlign: 390026,
     LayoutBlend: 390027,
+    PinSupply: 390028,
 }
 ENUM_BY_TAG = {tag: cls for cls, tag in ENUM_TAGS.items()}
 
