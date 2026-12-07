@@ -247,7 +247,7 @@ class SymbolArc(Node):
             s_x, s_y = start.tofloat()
             e_dx, e_dy = rel_end.tofloat()
 
-            large_arc_flag = 0 # my understanding is this has no effect when x and y radius are identical.
+            large_arc_flag = int(arc.angle_end - arc.angle_start > R(1, 2))
             sweep_flag = 1
             d.append(f"m{s_x} {s_y}")
             d.append(f"a {r} {r} 0 {large_arc_flag} {sweep_flag} {e_dx} {e_dy}")

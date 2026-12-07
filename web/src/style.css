@@ -1747,6 +1747,12 @@ body.theme-dark .schem-crossing-select option {
     stroke-linecap: round;
     stroke-linejoin: round;
 }
+/* The areas keep the stroke of the lines, which covers their edges anyway:
+   Firefox draws a rectangle with fill only (the area of a box symbol)
+   apart from the rest of the SVG, which shifted all text by a pixel. */
+.schematic .markHalo > .area {
+    fill: color-mix(in srgb, var(--mark-color) 35%, var(--color-bg));
+}
 .schematic :is(.schemWire, .tapPoint):is(.markHover, .markLvs) {
     stroke: var(--mark-color);
     stroke-width: 0.15;

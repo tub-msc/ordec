@@ -361,3 +361,15 @@ def test_scheminstance_params_without_viewgen():
     s.myinst = SchemInstance(pos=(0, 0), symbol=Nmos().symbol)
     with pytest.raises(TypeError, match="viewgen body"):
         s.myinst.params.l = '2u'
+
+def test_symbol_areas():
+    from ordec.lib.generic_mos import Inv, Or2
+    from ordec.lib.base import Ind
+    from ordec.schematic.render import symbol_areas
+    # Inv: closed triangle and full circle. Or2: lines and arcs meeting end
+    # to end, with leads attached. Nmos and Ind (open chain of arcs) enclose
+    # nothing.
+    assert len(symbol_areas(Inv().symbol)) == 2
+    assert len(symbol_areas(Or2().symbol)) == 1
+    assert symbol_areas(Nmos().symbol) == []
+    assert symbol_areas(Ind(l=1).symbol) == []

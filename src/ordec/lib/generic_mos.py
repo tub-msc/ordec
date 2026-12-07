@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2025 ORDeC contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 from public import public
 
 from ..core import *
@@ -248,9 +249,14 @@ class Or2(Cell):
         s % SymbolPoly(vertices=[Vec2R(4, 2.5), Vec2R(5, 2.5)])
         s % SymbolPoly(vertices=[Vec2R(1, 3.75), Vec2R(1.95, 3.75)])
         s % SymbolPoly(vertices=[Vec2R(1, 1.25), Vec2R(1.95, 1.25)])
-        s % SymbolArc(pos=Vec2R(-1.02, 2.5), radius=R(2.4), angle_start=R(-0.085), angle_end=R(0.085))
-        s % SymbolArc(pos=Vec2R(1.95, 1.35), radius=R(2.4), angle_start=R(0.08), angle_end=R(0.25))
-        s % SymbolArc(pos=Vec2R(1.95, 3.65), radius=R(2.4), angle_start=R(-0.25), angle_end=R(-0.08))
+        # The arcs end where the lines do and meet at the tip (4.06, 2.5),
+        # so that they enclose an area (see symbol_areas in render.py): the
+        # angles (in turns) follow from these end points.
+        back = math.asin(1.25/2.4) / (2*math.pi)
+        tip = math.asin(1.15/2.4) / (2*math.pi)
+        s % SymbolArc(pos=Vec2R(1 - 2.4*math.cos(2*math.pi*back), 2.5), radius=R(2.4), angle_start=R(-back), angle_end=R(back))
+        s % SymbolArc(pos=Vec2R(1.95, 1.35), radius=R(2.4), angle_start=R(tip), angle_end=R(0.25))
+        s % SymbolArc(pos=Vec2R(1.95, 3.65), radius=R(2.4), angle_start=R(-0.25), angle_end=R(-tip))
         s.outline = Rect4R(lx=0, ly=0, ux=5, uy=5)
 
         return s
