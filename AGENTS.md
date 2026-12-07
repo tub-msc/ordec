@@ -8,7 +8,7 @@ ORDeC (Open Rapid Design Composer) is a custom IC design platform consisting of:
 - **ORD Hardware Description Language (HDL)** for design entry
 - **Web UI** comprising a Python-based backend/server (`src/ordec/server.py`) and a Vite / vanilla JS frontend (`web/`).
 
-ORDeC integrates various external tools, most importantly Ngspice for simulation and KLayout for DRC and LVS.
+ORDeC integrates various external tools, most importantly Ngspice (and alternatively VACASK) for simulation and KLayout for DRC and LVS.
 
 ## Architecture
 
@@ -18,7 +18,7 @@ For narrative descriptions, see `docs/ref/` (data model, ORD language, cells/vie
 - **Cell and view generators** (`src/ordec/core/cell.py`): base class for parametrizable design components; `@viewgen`/`@viewgen_noctx` decorated methods produce cached views (schematic, symbol, layout, simulation). `src/ordec/server.py:discover_views` finds all view generators for the web UI. See `docs/ref/cell_and_viewgen.rst`.
 - **ORD language** (`src/ordec/language.py`, `src/ordec/ord/`, `src/ordec/importer.py`): Python-superset HDL; `.ord` files compile to Python AST then `exec()` into ORDB structures. The importer adds an import hook so `.ord` files import like `.py` files. See `docs/ref/ord.rst` and `docs/guides/ord_tutorial.py`. Use ORD (not Python) for new standalone hardware designs.
 - **Schema** (`src/ordec/core/schema/`): node type definitions, one module per view family (`schematic.py`, `layout.py`, `simhier.py`, `drc.py`, `lvs.py`, `report.py`, on the common `base.py`). See `docs/ref/schema.rst`.
-- **Simulation**: `src/ordec/schematic/netlister.py` (Schematic → SPICE netlist), `src/ordec/core/simarray.py` (SimArray/SimColumn), `src/ordec/sim/ngspice.py` and `src/ordec/sim/simulator.py` (ngspice integration), `src/ordec/core/schema/simhier.py` (SimHierarchy).
+- **Simulation**: `src/ordec/sim/simulator.py` (Simulator, the simulator-independent part), one backend per simulator: `src/ordec/sim/ngspice.py` (with `src/ordec/schematic/netlister.py`, Schematic → SPICE netlist) and `src/ordec/sim/vacask.py`; `src/ordec/sim/batch.py` (subprocess runs, rawfiles), `src/ordec/core/simarray.py` (SimArray/SimColumn), `src/ordec/core/schema/simhier.py` (SimHierarchy). Leaf cells netlist through per-simulator hooks (`ngspice_*`, `vacask_*`). See `docs/ref/simulators.rst`; `tests/test_simulators.py` checks all simulators against the same references.
 - **Layout** (`src/ordec/layout/`): GDS import/export, KLayout and Magic integration, via generation, rendering to PNG (`render.py`); constraint helpers in `src/ordec/core/constraints.py`. See `docs/ref/layout.rst`, `docs/ref/layout_klayout.rst` and `docs/ref/layout_magic.rst`.
 - **Web interface**: backend `src/ordec/server.py` (WebSocket protocol, token auth, integrated/local mode); frontend `web/src/` (Golden Layout app, WebSocket client, renderers). See `docs/dev/webui.rst`.
 - **Library system** (`src/ordec/lib/`): PDK primitives and integrations (base, sky130, ihp130, generic_mos), configured via `ORDEC_PDK_*` environment variables. Examples in `src/ordec/examples/`. Standard cell libraries are components on top of PDKs, not parts of PDKs.
@@ -66,11 +66,11 @@ pytest -k "test_ordb"
 
 # Markers: web (web interface), yosys (needs the yosys executable), magic
 # (needs the magic executable), ihp130 (needs the IHP PDK,
-# ORDEC_PDK_IHP_SG13G2)
+# ORDEC_PDK_IHP_SG13G2), vacask (needs the vacask executable)
 pytest -m web
 
 # Fast testing: skip web tests (saves significant time)
-# Use this when changes don't affect web interface or ngspice integration
+# Use this when changes don't affect web interface or simulator integration
 pytest -m "not web"
 
 # Editor grammar tests: pytest.ini has --ignore=support, so they need an
