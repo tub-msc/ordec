@@ -40,6 +40,13 @@ def pdk() -> PdkDict:
 
     pdk.magic_rcfile = check_file(pdk.root / "libs.tech/magic/sky130A.magicrc")
 
+    # Not checked: a primitives-only install has no standard cells. The CDL is
+    # their LVS netlist, read with stdcell_device_map.
+    stdcell_root = pdk.root / "libs.ref/sky130_fd_sc_hd"
+    pdk.stdcell_lef = stdcell_root / "lef/sky130_fd_sc_hd.lef"
+    pdk.stdcell_gds = stdcell_root / "gds/sky130_fd_sc_hd.gds"
+    pdk.stdcell_cdl = stdcell_root / "cdl/sky130_fd_sc_hd.cdl"
+
     return pdk
 
 @public
@@ -3247,6 +3254,58 @@ device_map = {
         ("a", "b", "ct", "sub"), int_params=("m",)),
     "sky130_fd_pr__ind_05_220": DeviceMapping(functools.partial(Inductor, device="ind_05_220"),
         ("a", "b", "ct", "sub"), int_params=("m",)),
+}
+
+@public
+class StdcellNmos(Nmos):
+    """NMOS of the standard-cell netlists, without layout. Its widths go
+    below difftap.2 inside areaid.sc, so the limits are not checked. The
+    special_nfet_01v8 maps here too, since the LVS deck extracts it as this
+    device."""
+    model_name = "sky130_fd_pr__nfet_01v8"
+
+    @classmethod
+    def params_check(cls, params):
+        pass
+
+    @viewgen_noctx
+    def layout(self) -> Layout:
+        raise NotImplementedError("standard-cell devices have no layout generator")
+
+    @classmethod
+    def discoverable_instances(cls):
+        return []
+
+@public
+class StdcellPmosHvt(PmosHvt):
+    """High-Vt PMOS of the standard-cell netlists, like
+    :class:`StdcellNmos`."""
+    model_name = "sky130_fd_pr__pfet_01v8_hvt"
+
+    @classmethod
+    def params_check(cls, params):
+        pass
+
+    @viewgen_noctx
+    def layout(self) -> Layout:
+        raise NotImplementedError("standard-cell devices have no layout generator")
+
+    @classmethod
+    def discoverable_instances(cls):
+        return []
+
+#: Device map for the standard-cell CDL, which gives sizes in um and folds
+#: parallel fingers into a multiplicity ``m``, as the LVS deck combines them.
+stdcell_device_map = {
+    "nfet_01v8": DeviceMapping(StdcellNmos, ("d", "g", "s", "b"),
+        real_params=("l", "w"), int_params=("m",), real_scale=R("1u")),
+    "pfet_01v8_hvt": DeviceMapping(StdcellPmosHvt, ("d", "g", "s", "b"),
+        real_params=("l", "w"), int_params=("m",), real_scale=R("1u")),
+    "special_nfet_01v8": DeviceMapping(StdcellNmos, ("d", "g", "s", "b"),
+        real_params=("l", "w"), int_params=("m",), real_scale=R("1u")),
+    "special_pfet_01v8_hvt": DeviceMapping(StdcellPmosHvt,
+        ("d", "g", "s", "b"), real_params=("l", "w"), int_params=("m",),
+        real_scale=R("1u")),
 }
 # Diodes are left out on purpose: their SPICE cards size them through area and
 # pj, which do not map back to l and w. The many fixed cells of CapVpp, RfNmos
