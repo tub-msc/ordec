@@ -574,7 +574,12 @@ class Cell(metaclass=MetaCell):
 
 @public
 class SimLeafCell(Cell, ABC):
-    """Abstract base class for cells netlisted directly into ngspice."""
+    """
+    Abstract base class for cells netlisted directly as devices (rather than
+    as subcircuit of their schematic). Each simulator has its own hooks:
+    ngspice_* for ngspice, vacask_* for VACASK. A cell without the
+    vacask_netlist hook is not supported by VACASK.
+    """
 
     @abstractmethod
     def ngspice_netlist(self, netlister, inst):
@@ -597,5 +602,29 @@ class SimLeafCell(Cell, ABC):
         Device parameters live on the inner device, so they must be
         addressed as @<letter>.<path>.<inner>[param] rather than through the
         subcircuit call (see Ngspice.add_saves).
+        """
+        return None
+
+    def vacask_netlist(self, netlister, inst):
+        """Add this leaf instance to a VACASK netlist (VacaskNetlister)."""
+        from ..sim import SimulatorUnsupported
+        raise SimulatorUnsupported(f"{self} is not supported by VACASK.")
+
+    def vacask_current_pins(self) -> dict[str, str]:
+        """
+        Map VACASK current names to symbol pin attribute names: "branch" for
+        the branch current of voltage sources and inductors, otherwise the
+        name of a device output variable (e.g. "i" of resistors).
+        """
+        return {}
+
+    def vacask_save_params(self) -> list[str]:
+        """Return device output variables to save via VACASK."""
+        return []
+
+    def vacask_internal_device(self) -> str | None:
+        """
+        Name of the device instance inside the model subcircuit that
+        vacask_netlist wraps this cell in (see ngspice_internal_device).
         """
         return None

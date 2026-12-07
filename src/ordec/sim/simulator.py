@@ -14,17 +14,16 @@ logger = logging.getLogger(__name__)
 
 from ..core import *
 from ..core.context import NodeContext
+from .batch import SimulatorUnsupported
 from .ngspice import Ngspice
+from .vacask import Vacask
 
 #: Simulator name -> backend class. A backend implements the
 #: simulator-specific parts of Simulator (see Ngspice).
 SIMULATORS = {
     'ngspice': Ngspice,
+    'vacask': Vacask,
 }
-
-
-class SimulatorUnsupported(Exception):
-    """A cell or analysis that the selected simulator does not support."""
 
 
 class Simulator:
@@ -47,8 +46,8 @@ class Simulator:
             :class:`ordec.lib.sky130.Corner` for sky130). None selects the
             PDK's typical corner.
         options: Simulator options of the class matching simulator
-            (:class:`NgspiceOptions` for ngspice). None keeps the
-            simulator's defaults.
+            (:class:`NgspiceOptions` for ngspice, :class:`VacaskOptions`
+            for VACASK). None keeps the simulator's defaults.
     """
 
     def __init__(self, simhier: SimHierarchy, simulator: str = "ngspice",
@@ -138,19 +137,23 @@ class Simulator:
                     if siminstance is None:
                         continue
 
+                    # siminstance can be a hierarchical cell here; only leaf
+                    # cells carry the netlisting hooks.
+                    cell = siminstance.eref.symbol.cell
+                    if isinstance(cell, SimLeafCell):
+                        pin_map = self.backend.current_pins(cell)
+                        # Signals of a device wrapped in a PDK model
+                        # subcircuit belong to the wrapping instance:
+                        internal = self.backend.internal_device(cell)
+                        if internal is not None and remaining_path == [internal]:
+                            remaining_path = []
+                    else:
+                        pin_map = {}
+
                     if remaining_path:
                         full_subname = ".".join(remaining_path) + "#" + subname
                     else:
                         full_subname = subname
-
-                    # siminstance can be a hierarchical cell here; only leaf
-                    # cells carry the netlisting hooks.
-                    cell = siminstance.eref.symbol.cell
-                    is_leaf = isinstance(cell, SimLeafCell)
-                    if is_leaf:
-                        pin_map = self.backend.current_pins(cell)
-                    else:
-                        pin_map = {}
 
                     if subname in pin_map and not remaining_path:
                         pin = getattr(siminstance.eref.symbol, pin_map[subname])
@@ -179,16 +182,11 @@ class Simulator:
                             continue
                         simpin = self.simhier % SimPin(instance=siminstance, eref=pin)
                         simpin.current = column
-                    elif ":" in fid:
-                        # Port currents (i(inst:port)) that couldn't be mapped to SimPins
+                    elif fid.startswith("i(") and ":" in fid:
+                        # ngspice port currents (i(inst:port)) that couldn't
+                        # be mapped to SimPins
                         continue
                     else:
-                        # Parameters of a device wrapped in a PDK model
-                        # subcircuit belong to the wrapping instance:
-                        if is_leaf:
-                            internal = self.backend.internal_device(cell)
-                            if internal is not None and remaining_path == [internal]:
-                                full_subname = subname
                         simparam = self.simhier % SimParam(
                             instance=siminstance, name=full_subname)
                         simparam.value = column

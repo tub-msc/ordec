@@ -18,6 +18,10 @@ from ..core import R, Quantity, SimArray, SimArrayField
 from ..core.genrun import progress, checkpoint, cancelable_subprocess
 
 
+class SimulatorUnsupported(Exception):
+    """A cell or analysis that the selected simulator does not support."""
+
+
 # Quantities for the vector types that ngspice defines with a unit
 # (typesdef.c); used to tag SimArray fields when parsing rawfiles. The
 # unit-less types (notype, pole, zero, s-param) stay untagged, as does
