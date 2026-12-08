@@ -189,7 +189,9 @@ each. Where a min-width wire cannot enclose its vias, explicit via pads on each 
 (``pad_below``, ``pad_above``) take over, and ``route``'s ``top_layer`` withholds a layer whose wires
 cannot fit the base grid at all (sky130hd's met5). Three further conventions cover cell
 libraries other than sg13g2: signal pins on a sub-layer under the pin-access metal
-(sky130's li1, reached through the cut under the Metal1 landing), well pins whose
+(sky130's li1, reached through the cut under the Metal1 landing; Metal1 then carries
+no signal pins and routes horizontally too, on tracks far enough apart for the Via1
+pads of neighbours), well pins whose
 terminals are never routed, and well-tap insertion (``place_rows``' ``tap`` and
 ``tap_distance``), which re-abuts each packed row with a tap cell wherever the run since
 the last one would exceed the limit, at least one per row. ``fill_rows`` closes each

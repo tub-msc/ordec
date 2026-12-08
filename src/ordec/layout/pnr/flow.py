@@ -71,6 +71,7 @@ class GridConfig:
     min_area_pass: bool = True
     use_upper: bool = True   #: Route on Metal4 and Metal5
     use_m5: bool = True
+    use_m1: bool = False     #: Route horizontally on Metal1 too
 
     @property
     def y_track_max(self) -> int:
@@ -106,7 +107,7 @@ class GridConfig:
                     f"route_offset for {metal.full_path_str()}")
         x_pitch = gcd(*(v for lvl in VERT
             for v in (m[lvl].route_pitch, m[lvl].route_offset)))
-        y_pitch = gcd(*(v for lvl in (M1,) + HORIZ
+        y_pitch = gcd(*(v for lvl in HORIZ
             for v in (m[lvl].route_pitch, m[lvl].route_offset)))
         if row_height % y_pitch:
             raise ValueError(f"the row height {row_height} is no multiple "
@@ -165,6 +166,13 @@ class GridConfig:
             need_w = -(-m[M1].route_min_area // (2 * half_h))
             sub_land = (up(max(-(-need_w // 2), sub_pad[1], via1_pad[1])),
                 half_h)
+            # Metal1 then carries no signal pins and routes too, on tracks
+            # far enough apart for the Via1 pads of neighbours.
+            m1 = metals[M1]
+            mult = m1.track_mult
+            while mult * y_pitch < 2 * m1.pad_above[0] + m1.space:
+                mult += m1.track_mult
+            metals[M1] = replace(m1, track_mult=mult)
         top = M5
         if top_layer is not None:
             if top_layer not in window[M3:]:
@@ -187,7 +195,8 @@ class GridConfig:
                 // m[lvl].route_wire_width) for lvl in (M3, M4))),
             sub_land=sub_land,
             use_upper=top >= M4,
-            use_m5=top >= M5)
+            use_m5=top >= M5,
+            use_m1=cuts[M1] is not None)
 
 
 @dataclass(frozen=True)
@@ -606,7 +615,7 @@ def emit_net_direct(layout: Layout, stack: StackLayers,
         term_via: dict[GridNode, Vec2I] | None = None,
         term_land: dict[GridNode, Rect4I] | None = None,
         sub_set: Iterable[GridNode] = ()):
-    """Emit one routed net at concrete coordinates: Metal2 to Metal5 paths,
+    """Emit one routed net at concrete coordinates: its wire paths,
     via cuts with pads where the wires do not enclose them, and the terminal
     stacks down to the pins.
 
@@ -618,7 +627,8 @@ def emit_net_direct(layout: Layout, stack: StackLayers,
     vert_runs = {}    # (layer, xi) -> set(yi)   on vertical layers (M2, M4)
     horiz_runs = {}   # (layer, yi) -> set(xi)   on horizontal layers (M3, M5)
     vias = set()  # (xi, yi, level of the metal above)
-    net_metal = {M2: [], M3: [], M4: [], M5: []}   # emitted rects, for healing
+    # Emitted rects, for healing.
+    net_metal = {M1: [], M2: [], M3: [], M4: [], M5: []}
 
     def put(layer, rect):
         net_metal[layer].append(rect)
@@ -984,8 +994,6 @@ def route(schematic: Schematic, layout: Layout, spec: RoutingSpec, *,
     for r in layout.all(LayoutRect):
         if r.layer.nid in level_of:
             fixed[level_of[r.layer.nid]].append(r.rect)
-    blocked = frozenset(router.shape_blockage(
-        {lvl: fixed[lvl] for lvl in (M2, M3, M4, M5)}, cfg, xmax))
 
     signal_nets = routed_nets(nets, cfg)
     port_nets = {net_name for net_name, net in signal_nets.items()
@@ -1014,6 +1022,15 @@ def route(schematic: Schematic, layout: Layout, spec: RoutingSpec, *,
             inst.orient)['o']
         for rect in obs:
             m1_shapes.append((rect, None))
+
+    shapes = {lvl: fixed[lvl] for lvl in (M2, M3, M4, M5)}
+    if cfg.use_m1:
+        # Metal1 wires keep clear of all cell metal by the Via1 pad, which
+        # is wider than a wire.
+        g = cfg.metals[M1].pad_above[0] - cfg.metals[M1].width // 2
+        shapes[M1] = [Rect4I(r.lx - g, r.ly - g, r.ux + g, r.uy + g)
+            for r, _snet in m1_shapes]
+    blocked = frozenset(router.shape_blockage(shapes, cfg, xmax))
 
     routing = router.route_nets(signal_nets, pins, cfg, xmax, port_nets,
         blocked, fixed[M2], edges, m1_shapes, blk.direct_pins)

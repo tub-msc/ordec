@@ -24,7 +24,7 @@ from ordec.core.geoprim import D4, East, North, Rect4I, South, Vec2I, West
 # M5 horizontal.
 M1, M2, M3, M4, M5 = range(5)
 VERT = (M2, M4)        # vertical routing layers (move in y)
-HORIZ = (M3, M5)       # horizontal routing layers (move in x)
+HORIZ = (M1, M3, M5)   # horizontal layers (move in x), M1 with use_m1
 
 # Grid node (x track, y track, metal level), and a point (x, y) on the track
 # or gcell grid.
@@ -61,7 +61,8 @@ class RouteSeg:
     edges: tuple[tuple[GridNode, GridNode], ...]
     nodes: frozenset[GridNode]
     pairs: tuple[tuple[int, GridNode], ...]  #: (terminal index, node) endpoints
-    shadows: tuple[GridNode, ...] = ()  #: Nodes too close to an off-track bridge
+    #: Nodes too close to an off-track bridge or a Metal1 landing
+    shadows: tuple[GridNode, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -361,10 +362,16 @@ def grid_moves(node: GridNode, cfg: 'GridConfig', xmax: int
         return (c - metal.track_off) % metal.track_mult == 0
     # Vertical moves reach the edge rails, where a supply-tied terminal can
     # sit.
-    if layer == M2:                      # vertical (move in y, rails pass through)
+    if layer == M1:                      # horizontal, below M2 (use_m1)
+        if xi + 1 <= xmax: yield (xi + 1, yi, M1), 1.0
+        if xi - 1 >= 0:    yield (xi - 1, yi, M1), 1.0
+        if on_layer(M2): yield (xi, yi, M2), via_cost
+    elif layer == M2:                    # vertical (move in y, rails pass through)
         if yi + 1 <= cfg.y_track_max: yield (xi, yi + 1, M2), 1.0
         if yi - 1 >= 0:               yield (xi, yi - 1, M2), 1.0
         if on_signal and on_layer(M3): yield (xi, yi, M3), via_cost
+        if on_signal and cfg.use_m1 and on_layer(M1):
+            yield (xi, yi, M1), via_cost
     elif layer == M3:                    # horizontal (move in x), via down to M2, up to M4
         if xi + 1 <= xmax: yield (xi + 1, yi, M3), 1.0
         if xi - 1 >= 0:    yield (xi - 1, yi, M3), 1.0
@@ -636,7 +643,7 @@ def spacing_reach(cfg: 'GridConfig') -> dict[int, int]:
     """``{metal level: steps}`` within which two wire ends on a track
     conflict, ``d * step < 2 * ext + space``."""
     reach = {}
-    for layer in (M2, M3, M4, M5):
+    for layer in (M1, M2, M3, M4, M5):
         metal = cfg.metals[layer]
         step = cfg.y_pitch if layer in VERT else cfg.x_pitch
         reach[layer] = max(1, -(-(2 * metal.ext + metal.space) // step) - 1)
@@ -663,9 +670,9 @@ class Congestion:
     """Who uses which node, and where that conflicts, kept up to date as
     segments are added and removed.
 
-    An owner is a net name, or ``('bridge', net)`` for the shadow of an
-    off-track bridge, which conflicts like a net but is never ripped up on
-    its own.
+    An owner is a net name, or ``('shadow', net)`` for the shadow of an
+    off-track bridge or a Metal1 landing, which conflicts like a net but is
+    never ripped up on its own.
     """
 
     def __init__(self, reach: dict[int, int],
@@ -761,7 +768,7 @@ class Congestion:
         self.routes[net_name][key] = seg
         self.add_nodes(net_name, seg.nodes)
         if seg.shadows:
-            self.add_nodes(('bridge', net_name), seg.shadows)
+            self.add_nodes(('shadow', net_name), seg.shadows)
         for ti, node in seg.pairs:
             for kind in ('m2', 'm1', 'via', 'mcon'):
                 self.add_foot((net_name, ti, node, kind))
@@ -770,7 +777,7 @@ class Congestion:
         seg = self.routes[net_name].pop(key)
         self.remove_nodes(net_name, seg.nodes)
         if seg.shadows:
-            self.remove_nodes(('bridge', net_name), seg.shadows)
+            self.remove_nodes(('shadow', net_name), seg.shadows)
         for ti, node in seg.pairs:
             for kind in ('m2', 'm1', 'via', 'mcon'):
                 self.remove_foot((net_name, ti, node, kind))
@@ -1144,6 +1151,19 @@ def route_nets(routed_nets: dict[str, 'NetInfo'], pins: dict,
                 shadows.append((nxi, nyi, M2))
         return tuple(shadows)
 
+    land_shadows = {}
+
+    def land_reserved(net_name, ti, node):
+        # Metal1 wires keep clear of a terminal's landing, its own net's too.
+        foot = foot_rects.get((net_name, ti, node, 'm1'))
+        if not cfg.use_m1 or foot is None:
+            return ()
+        key = (net_name, ti, node)
+        if key not in land_shadows:
+            land_shadows[key] = tuple(sorted(shape_blockage({M1: [foot[0]]},
+                cfg, xmax)))
+        return land_shadows[key]
+
     def pattern_route(net_name, starts, goals):
         # An L or Z path between the closest access nodes whose nodes are all
         # free, or None, which leaves the segment to A*.
@@ -1231,7 +1251,8 @@ def route_nets(routed_nets: dict[str, 'NetInfo'], pins: dict,
         if key == 'seat':
             node = terms[0][0]
             return RouteSeg((), frozenset((node,)), ((0, node),),
-                jog_reserved(net_name, 0, node))
+                jog_reserved(net_name, 0, node)
+                + land_reserved(net_name, 0, node))
 
         if isinstance(key, tuple):        # ('t', k): one tree edge
             ti, tj = topo[net_name][key[1]]
@@ -1245,7 +1266,9 @@ def route_nets(routed_nets: dict[str, 'NetInfo'], pins: dict,
                 raise PinAccessError(f"net {net_name!r} could not be routed: a "
                     "terminal is unreachable on the routing grid")
             shadows = (jog_reserved(net_name, ti, path[0])
-                + jog_reserved(net_name, tj, path[-1]))
+                + jog_reserved(net_name, tj, path[-1])
+                + land_reserved(net_name, ti, path[0])
+                + land_reserved(net_name, tj, path[-1]))
             return RouteSeg(tuple(zip(path, path[1:])), frozenset(path),
                 ((ti, path[0]), (tj, path[-1])), shadows)
 

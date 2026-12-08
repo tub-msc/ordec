@@ -5,8 +5,8 @@
 Tests place-and-route using sky130; runs DRC+LVS on small results.
 
 The sky130hd stack exercises what sg13g2 cannot: per-layer track multiples,
-via landing pads, li1 sub-layer pin access, well-abutment pins and power
-stripes inside the routing window.
+via landing pads, li1 sub-layer pin access, well-abutment pins, power
+stripes inside the routing window and signal wires on met1.
 """
 
 import os
@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import ordec.importer
 
-from ordec.core import Rect4I
+from ordec.core import LayoutPath, Rect4I
 from ordec.layout.pnr.flow import leaf_cell, stack_from_spec, supply_pins
 from ordec.lib import sky130
 
@@ -51,8 +51,9 @@ def test_leaf_pins_inverter(fx):
 
 
 def test_drc_lvs_clean(fx):
-    """A multi-row block with met4/met5 stripes, li1 pin access and a
-    flip-flop stays DRC and LVS clean."""
+    """A multi-row block with met4/met5 stripes, li1 pin access, signal
+    wires on met1 and a flip-flop stays DRC and LVS clean."""
     cell = fx.RippleAdder(n=4)
+    assert any(p.layer == fx.layers.met1 for p in cell.layout.all(LayoutPath))
     assert sky130.run_drc(cell.layout).summary() == {}
     assert sky130.run_lvs(cell.layout, cell.symbol).clean()
