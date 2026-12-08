@@ -710,9 +710,13 @@ class Congestion:
                     if not shared:
                         bad = True
                     elif j - i >= 2:
+                        # A gap of free nodes is filled by the notch
+                        # healing of flow.emit_net_direct.
                         bad = not any(
-                            all(k_occ and o in k_occ
-                                for k_occ in occ[i + 1:j])
+                            all(o in k_occ if k_occ
+                                else not self.node_nets.get(n)
+                                for n, k_occ in zip(line[i + 1:j],
+                                    occ[i + 1:j]))
                             for o in shared)
                 if bad:
                     self.spacing_bad.add(pair)
