@@ -14,6 +14,8 @@ sky130B
 ihp-sg13g2
 tests/renderview_ref/styled/
 lvs/
+.envrc.local
+.direnv/
 # benchmark output (machine-specific): benchmarks.runner --out, report --html
 results/
 # C extensions built in place (setup.py build_ext --inplace)

@@ -17,6 +17,7 @@ SPDX-License-Identifier = "CC0-1.0"
 [[annotations]]
 # Boilerplate files:
 path = [
+    ".envrc",
     ".gitignore",
     ".gitattributes",
     ".git_archival.txt",

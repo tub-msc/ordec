@@ -1,4 +1,5 @@
 recursive-exclude .gitignore
+exclude .envrc
 exclude .readthedocs.yaml
 exclude flake.nix
 exclude flake.lock

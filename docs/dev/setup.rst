@@ -26,9 +26,18 @@ Setup with Nix (recommended)
        python3 setup.py build_ext --inplace
        npm ci --prefix web
 
+   Instead of ``nix develop``, direnv can load the shell whenever you enter the checkout (see :ref:`direnv_setup`).
+
 The shell sets the ``ORDEC_PDK_*`` variables and has ORDeC installed in editable mode, pointing to *src/* of the checkout. Entering the shell changes nothing in the checkout, so any number of shells can be open at once. The installed version is always ``0.dev0``, so ``ordec --version`` reports that. The C extensions are not under version control, so every checkout and git worktree needs the build once. A *.venv* left over from earlier versions of the shell is no longer used and can be deleted.
 
-The shell finds the checkout through the current directory and sets ``ORDEC_CHECKOUT`` to it, so start ``nix develop`` inside it. ``ordec`` itself works on files anywhere, e.g. ``nix develop -c ordec ~/designs/my_design.ord``. Programs started outside the shell, such as an editor running ``ordec-lsp``, do not see the checkout; start them from within the shell.
+The shell finds the checkout through the current directory and sets ``ORDEC_CHECKOUT`` to it, so start ``nix develop`` inside it. ``ordec`` itself works on files anywhere, e.g. ``nix develop -c ordec ~/designs/my_design.ord``. Programs started outside the shell, such as an editor running ``ordec-lsp``, do not see the checkout; start them from within the shell, or use a direnv integration of the editor (see below).
+
+.. _direnv_setup:
+
+Loading the shell with direnv
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With direnv_ (preferably with nix-direnv_, which caches the shell), the *.envrc* of the repository loads the development shell whenever you enter the checkout. Enable it with ``direnv allow``; this is needed once per git worktree and again after every change of *.envrc*.
 
 .. _manual_setup:
 
@@ -98,3 +107,5 @@ After installing Jupytext_, you can open and run the notebook **support/jupyter/
 .. _Jupytext: https://jupytext.readthedocs.io/
 .. _myst-nb: https://myst-nb.readthedocs.io/
 .. _Vite: https://vite.dev/
+.. _direnv: https://direnv.net/
+.. _nix-direnv: https://github.com/nix-community/nix-direnv

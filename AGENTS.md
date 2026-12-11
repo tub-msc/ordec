@@ -34,7 +34,7 @@ Treat ORDB semantics as stable. If you want to change ORDB semantics, it is like
 
 ### Environment
 
-If `python3 -c 'import ordec; print(ordec.__file__)'` prints a path inside this checkout's `src/`, use the current environment as is. Otherwise, if Nix is available, run commands through the development shell with `nix develop -c <cmd>` (never a bare `nix develop`, which starts an interactive shell). Otherwise, ask the user. Both setups (Nix and manual) are described in `docs/dev/setup.rst`.
+If `python3 -c 'import ordec; print(ordec.__file__)'` prints a path inside this checkout's `src/`, use the current environment as is. Otherwise, if Nix is available, run commands through the development shell: with `direnv exec . <cmd>` if direnv is installed and has the checkout's `.envrc` allowed (`direnv status`), else with `nix develop -c <cmd>` (never a bare `nix develop`, which starts an interactive shell). Otherwise, ask the user. Both setups (Nix and manual) are described in `docs/dev/setup.rst`.
 
 ```bash
 # Build the C extensions (ORDB core etc.): once per checkout or git worktree
