@@ -4,4 +4,4 @@
 .. automodule:: ordec.lib.base
   :members:
   :undoc-members:
-  :exclude-members: instances, ngspice_netlist, discoverable_instances
+  :exclude-members: instances, ngspice_netlist, vacask_netlist, discoverable_instances

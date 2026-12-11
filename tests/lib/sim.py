@@ -649,3 +649,18 @@ class ShuntTb(Cell):
         s = SimHierarchy.from_schematic(self.schematic)
         s.simulate().dc_sweep(self.schematic.vin, 0, 5, 11)
         return s
+
+
+class RcIcTb(Cell):
+    """RC discharge from the initial condition of the capacitor (uic)."""
+    @viewgen_noctx
+    def schematic(self):
+        s = Schematic(cell=self)
+        s.vss = Net()
+        s.out = Net()
+        s.gnd = SchemInstance(Gnd().symbol.portmap(p=s.vss), pos=Vec2R(6, -1))
+        s.res = SchemInstance(Res(r="1k").symbol.portmap(p=s.out, n=s.vss), pos=Vec2R(0, 5))
+        s.cap = SchemInstance(Cap(c="1n", ic=1).symbol.portmap(p=s.out, n=s.vss), pos=Vec2R(12, 5))
+        s.auto_wire()
+        s.check(add_conn_points=True, add_terminal_taps=True)
+        return s
