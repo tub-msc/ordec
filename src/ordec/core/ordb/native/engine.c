@@ -266,6 +266,7 @@ rec_make(Rec *r, const NType *nt, PyObject *node, int64_t nid)
 {
     r->nt = nt;
     r->nid = nid;
+    r->nodes = 0;
     memset(r->s, 0, sizeof(slot_t) * nt->nslot);
     memset(r->box, 0, sizeof(PyObject *) * nt->nattr);
     r->s[0] = nid;
@@ -288,6 +289,15 @@ rec_make(Rec *r, const NType *nt, PyObject *node, int64_t nid)
         if (ai->kind == K_INT) {
             if (long_as_slot(v, s))
                 continue;
+            // The factories of LocalRef and ExternalRef keep Nodes, so that
+            // their subgraph can be checked when the record is written
+            // (check_node_refs).
+            if (ai->ref_kind != REF_NONE && PyObject_TypeCheck(v, Node_Type)
+                    && ((NodeObj *)v)->nid >= 0) {
+                s[0] = ((NodeObj *)v)->nid;
+                r->nodes |= 1ull << i;
+                continue;
+            }
         } else if ((PyObject *)Py_TYPE(v) == ai->vtype
                 && PyTuple_Size(v) == ai->width) {
             int ok = 1;
@@ -420,6 +430,7 @@ rec_take(Rec *r, const State *st, const NType *nt, const slot_t *p,
 {
     r->nt = nt;
     r->nid = nid;
+    r->nodes = 0;
     memcpy(r->s, p, sizeof(slot_t) * nt->nslot);
     recs_incref(r->s, nt->objmask, nt->nslot, 1);
     memset(r->box, 0, sizeof(PyObject *) * nt->nattr);
@@ -850,6 +861,81 @@ node_place(Sg *sg, NType *nt, int64_t nid)
     return p;
 }
 
+// "frozen Symbol": state and root node type of sg, for messages.
+static PyObject *
+sg_desc(Sg *sg)
+{
+    const char *state = sg->frozen ? "frozen" : "mutable";
+    int ti;
+    if (!st_row(&sg->st, 0, &ti))
+        return PyUnicode_FromFormat("%s subgraph", state);
+    PyObject *name = PyType_GetName(
+        (PyTypeObject *)sg->st.tabs[ti].nt->cursor_type);
+    if (!name)
+        return NULL;
+    PyObject *r = PyUnicode_FromFormat("%s %U", state, name);
+    Py_DECREF(name);
+    return r;
+}
+
+static void
+subgraph_mismatch(const NType *nt, const AttrInfo *ai, Sg *src, Sg *target)
+{
+    PyObject *ntname = PyType_GetName((PyTypeObject *)nt->cursor_type);
+    PyObject *s = sg_desc(src), *t = sg_desc(target);
+    if (ntname && s && t)
+        PyErr_Format(SubgraphMismatch, "%s %U.%U was assigned a node of"
+            " another subgraph (a %U) than the one it references (a %U).",
+            ai->ref_kind == REF_LOCAL ? "LocalRef" : "ExternalRef", ntname,
+            ai->name, s, t);
+    Py_XDECREF(ntname);
+    Py_XDECREF(s);
+    Py_XDECREF(t);
+}
+
+// Checks the references of record r (to be written to sg) that were given
+// as Node (r->nodes): the subgraph of the Node must equal (==) the subgraph
+// that the reference points into. Otherwise, the Node would silently be
+// taken for the node with the same nid there. Runs before the record is
+// written, so that a failure leaves the transaction usable. LocalRefs come
+// first, as ExternalRefs may be resolved through them. Not checked: an
+// ExternalRef whose subgraph is not resolvable yet, or whose of_subgraph is
+// not evaluated natively (no ext_refs).
+static int
+check_node_refs(Sg *sg, const Rec *r, PyObject *node)
+{
+    const NType *nt = r->nt;
+    for (int kind = REF_LOCAL; kind <= REF_EXTERNAL; kind++) {
+        for (int i = 0; i < nt->nattr; i++) {
+            const AttrInfo *ai = &nt->attrs[i];
+            if (!(r->nodes >> i & 1) || ai->ref_kind != kind)
+                continue;
+            // node holds the Node, which holds src.
+            Sg *src = ((NodeObj *)PyTuple_GetItem(node, i))->sg;
+            if (kind == REF_LOCAL) {
+                if (src == sg)
+                    continue;
+                subgraph_mismatch(nt, ai, src, sg);
+                return -1;
+            }
+            if (!ai->ext_refs)
+                continue;
+            Sg *target = (Sg *)Py_XNewRef((PyObject *)ext_target(&sg->st, nt,
+                ai, r->s, r->nid));
+            if (!target)
+                continue;
+            int eq = PyObject_RichCompareBool((PyObject *)src,
+                (PyObject *)target, Py_EQ);
+            if (eq == 0)
+                subgraph_mismatch(nt, ai, src, target);
+            Py_DECREF(target);
+            if (eq <= 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
 int
 op_add(Sg *sg, int64_t nid, PyObject *node)
 {
@@ -867,7 +953,8 @@ op_add(Sg *sg, int64_t nid, PyObject *node)
     if (rec_make(&rec, nt, node, nid) < 0)
         return -1;
     int ret = -1;
-    if (rec_keys(&rec, keys) == 0) {
+    if (rec_keys(&rec, keys) == 0
+            && (!rec.nodes || check_node_refs(sg, &rec, node) == 0)) {
         slot_t *p = node_place(sg, nt, nid);
         if (p && rec_store(sg, &rec, p) == 0 && refs_adjust(sg, nt, p, 1) == 0
                 && index_change(sg, nt, NULL, keys, nid) == 0
@@ -961,7 +1048,8 @@ op_update(Sg *sg, int64_t nid, PyObject *node)
             || rec_make(&rec, nt, node, nid) < 0)
         return -1;
     int ret = -1;
-    if (rec_keys(&rec, new_keys) < 0)
+    if (rec_keys(&rec, new_keys) < 0
+            || (rec.nodes && check_node_refs(sg, &rec, node) < 0))
         goto done;
     // Writes from here on.
     slot_t *p = row_w(sg, ti, nid);
@@ -1207,16 +1295,11 @@ refcheck(AttrInfo *ai, NType *target)
 // per commit.
 #define EXT_CACHE 8
 
-// The subgraph in the SubgraphRef of node nid that is one of the attributes
-// refs (borrowed from the storage), or NULL.
+// The subgraph in the SubgraphRef of record p (of type nt) that is one of
+// the attributes refs (borrowed from p), or NULL.
 static Sg *
-subref_target(const State *st, int64_t nid, PyObject *refs)
+subref_target(const NType *nt, const slot_t *p, PyObject *refs)
 {
-    int ti;
-    const slot_t *p = nid >= 0 ? st_row(st, nid, &ti) : NULL;
-    if (!p)
-        return NULL;
-    const NType *nt = st->tabs[ti].nt;
     for (int a = 0; a < nt->nattr; a++) {
         const AttrInfo *ai = &nt->attrs[a];
         if (ai->kind != K_OBJ)
@@ -1232,7 +1315,9 @@ subref_target(const State *st, int64_t nid, PyObject *refs)
 }
 
 // The subgraph that the ExternalRef ai of the record p (node nid) points
-// into, resolved through ai->ext_refs (borrowed from the storage), or NULL.
+// into, resolved through ai->ext_refs (borrowed from the storage or p), or
+// NULL. The node nid itself is read from p, which therefore need not be
+// stored yet (check_node_refs).
 Sg *
 ext_target(const State *st, const NType *nt, const AttrInfo *ai,
     const slot_t *p, int64_t nid)
@@ -1240,7 +1325,11 @@ ext_target(const State *st, const NType *nt, const AttrInfo *ai,
     int64_t start = ai->ext_start == EXT_ROOT ? 0
         : ai->ext_start == EXT_SELF ? nid
         : p[nt->attrs[ai->ext_start].slot];
-    return subref_target(st, start, ai->ext_refs);
+    if (start == nid)
+        return subref_target(nt, p, ai->ext_refs);
+    int ti;
+    const slot_t *q = start >= 0 ? st_row(st, start, &ti) : NULL;
+    return q ? subref_target(st->tabs[ti].nt, q, ai->ext_refs) : NULL;
 }
 
 // Deferred constraint checks of a transaction. The core only decides

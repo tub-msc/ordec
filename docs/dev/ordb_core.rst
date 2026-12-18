@@ -128,6 +128,16 @@ pointing at them). The checks run in C; when one fails, the core calls
 ``base._check_callback``, which repeats the check in Python and raises the
 exact exception.
 
+One reference check runs per statement instead: the factories of LocalRef
+and ExternalRef keep an assigned Node in the NodeTuple, and the core stores
+its nid. Before writing the record, it compares the Node's subgraph with
+the referenced one (:class:`~ordec.core.ordb.SubgraphMismatch`); ExternalRefs
+are resolved natively through the new record. The check cannot run
+earlier, as a NodeTuple is not bound to a subgraph before it is written.
+Not checked: ExternalRefs whose subgraph is not resolvable yet or whose
+``of_subgraph`` is not evaluated natively (it would be called twice per
+statement), plain int nids and ``insert_array``.
+
 Updaters of one subgraph nest and must be closed in reverse order of
 opening; aborting an outer updater also undoes committed inner ones. An
 updater deallocated without exit is aborted with the updaters opened inside
@@ -147,18 +157,19 @@ updater thus costs no ``Txn``, no ``state_copy`` and no page copies beyond
 the transaction's own (attribute assignment 890 to 220 ns, ``%`` 910 to
 630 ns). Consequences: a LocalRef may point forward to a node added later
 in the same updater, and an invalid value raises at with-exit
-(``_check_callback`` adds a note naming the node and attribute).
+(``_check_callback`` adds a note naming the node and attribute), except
+for ``SubgraphMismatch`` (see above).
 
 A statement that fails after its first record write (e.g. a ``__hash__``
 raising during index insertion) cannot be undone on its own. The
 transaction counts its record writes (``Txn.writes``); such a failure sets
 ``Txn.failed``, after which the transaction refuses further statements and
 its updater aborts and raises at exit. Failures before the first write
-(factories, type checks) leave the transaction usable. Running out of
-memory in the middle of a write is such a failure, and it can leave the
-transaction's tables or indices inconsistent (an empty trie node, an extra
-root level, a lost index entry); the abort discards them with the rest of
-the transaction.
+(factories, type checks, ``SubgraphMismatch``) leave the transaction usable.
+Running out of memory in the middle of a write is such a failure, and it
+can leave the transaction's tables or indices inconsistent (an empty trie
+node, an extra root level, a lost index entry); the abort discards them
+with the rest of the transaction.
 
 When a node type is created, ``base.py`` reads the bytecode of the
 ``sortkey`` and ``of_subgraph`` functions (``_attr_chain``). If a function

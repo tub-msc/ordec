@@ -116,7 +116,7 @@
 #define TPFLAGS (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE)
 
 // Globals (module.c)
-extern PyObject *OrdbException, *QueryException;
+extern PyObject *OrdbException, *QueryException, *SubgraphMismatch;
 extern PyObject *g_check_cb; // base._check_callback(kind, sgu, nid, obj)
 extern PyObject *g_updater_cls; // base.SubgraphUpdater
 extern PyObject *g_pathnode_mut, *g_pathnode_frz;
@@ -269,6 +269,7 @@ typedef struct {
     int64_t nid;
     slot_t s[MAXSLOT];
     PyObject *box[MAXSLOT]; // per attribute: boxed value or NULL
+    uint64_t nodes; // rec_make: bit i: reference attribute i given as Node
 } Rec;
 
 #define NPATH_NONE (-1)

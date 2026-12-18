@@ -102,6 +102,15 @@ class DanglingExternalRef(ModelViolation):
     """
     nid: int
 
+@public
+class SubgraphMismatch(ModelViolation):
+    """
+    Exception raised when a Node assigned to a :class:`LocalRef` or
+    :class:`ExternalRef` attribute belongs to another subgraph than the one
+    the reference points into.
+    """
+    pass
+
 def must_be_type(t):
     if not isinstance(t, type):
         raise TypeError(f"{t} is not type.")
@@ -187,7 +196,8 @@ class LocalRef(Attr):
     reference is internally stored as integer nid. The :class:`Node` interface
     hides the nid in two ways: On reading the LocalRef attribute, the Node
     object is returned instead of a nid. Node objects of the same subgraph can
-    also be assigned directly to the attribute.
+    also be assigned directly to the attribute; when the NodeTuple is written,
+    a Node of another subgraph raises :class:`SubgraphMismatch`.
 
     Args:
         refs_ntype: The Node subclass that this reference points to.
@@ -211,8 +221,10 @@ class LocalRef(Attr):
             return val
         if self.custom_factory:
             val = self.custom_factory(val)
-        if isinstance(val, Node):
-            val = val.nid
+        # A Node is kept (the core stores its nid) so that its subgraph can be
+        # checked when the NodeTuple is written.
+        if isinstance(val, Node) and val.nid is not None:
+            return val
         if not isinstance(val, int):
             raise TypeError('Only int or Node (or None if optional) can be assigned to LocalRef.')
         return val
@@ -302,6 +314,12 @@ class ExternalRef(Attr):
     another node. The of_subgraph argument defines which SubgraphRef corresponds
     to the ExternalRef.
 
+    A Node assigned to the attribute must belong to the referenced subgraph or
+    to a frozen subgraph of equal content; otherwise, writing the NodeTuple
+    raises :class:`SubgraphMismatch`. The Node is not checked if the referenced
+    subgraph cannot be resolved at that time (SubgraphRef not yet set) or if
+    of_subgraph is not checked natively (see below).
+
     Args:
         refs_ntype: The referenced node type.
         of_subgraph: Function receiving the current node as argument and
@@ -370,8 +388,8 @@ class ExternalRef(Attr):
     def factory(self, val: 'int|Node|NoneType'):
         if val is None:
             return None
-        if isinstance(val, Node):
-            val = val.nid
+        if isinstance(val, Node) and val.nid is not None:
+            return val # see LocalRef.factory
         if not isinstance(val, int):
             raise TypeError('Only None, int or Node can be assigned to ExternalRef.')
         return val
@@ -560,6 +578,10 @@ class NodeTuple(tuple):
     inserting it into a subgraph (e.g. with '%') creates a node, and
     :meth:`Subgraph.row` returns the NodeTuple of a node. Subgraphs do not
     store NodeTuples; the native core keeps the values in tables.
+
+    A Node assigned to a :class:`LocalRef` or :class:`ExternalRef` attribute
+    is kept in the NodeTuple until it is written (see
+    :class:`SubgraphMismatch`); NodeTuples read from a subgraph hold nids.
     """
 
     __slots__ = ()
@@ -789,7 +811,7 @@ def _build_ntype(cls, ntuple, layout, attrdesc_by_attr, indices):
         if factory is Attr.factory and attr.custom_factory is None and attr._default_typecheck:
             fmode = 0 # in C: default, then isinstance check
         elif factory in (LocalRef.factory, ExternalRef.factory) and attr.custom_factory is None:
-            fmode = 1 # in C: Node -> nid, int
+            fmode = 1 # in C: Node or int kept
         else:
             fmode = 2 # attr.factory(value)
         attrs.append((ad.name, kind, width, attr.type if kind == _ordb.K_IVEC else None,
@@ -2042,6 +2064,7 @@ def _check_callback(kind: int, sgu: SubgraphUpdater, nid: int, obj):
 _ordb._setup(
     OrdbException=OrdbException,
     QueryException=QueryException,
+    SubgraphMismatch=SubgraphMismatch,
     check_callback=_check_callback,
     updater_class=SubgraphUpdater,
     pathnode_mutable=PathNode.Mutable,

@@ -5,7 +5,7 @@
 
 #include "module.h"
 
-PyObject *OrdbException, *QueryException;
+PyObject *OrdbException, *QueryException, *SubgraphMismatch;
 PyObject *g_check_cb, *g_updater_cls;
 PyObject *g_pathnode_mut, *g_pathnode_frz;
 PyObject *g_npath_index, *g_npath_child_index;
@@ -19,16 +19,17 @@ static PyObject *
 mod_setup(PyObject *m, PyObject *args, PyObject *kwds)
 {
     static char *kwlist[] = {"OrdbException", "QueryException",
-        "check_callback", "updater_class", "pathnode_mutable",
-        "pathnode_frozen", "npath_index", "npath_child_index", NULL};
-    PyObject *v[8] = {NULL};
-    PyObject **g[8] = {&OrdbException, &QueryException, &g_check_cb,
-        &g_updater_cls, &g_pathnode_mut, &g_pathnode_frz, &g_npath_index,
-        &g_npath_child_index};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OOOOOOOO", kwlist, &v[0],
-            &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]))
+        "SubgraphMismatch", "check_callback", "updater_class",
+        "pathnode_mutable", "pathnode_frozen", "npath_index",
+        "npath_child_index", NULL};
+    PyObject *v[9] = {NULL};
+    PyObject **g[9] = {&OrdbException, &QueryException, &SubgraphMismatch,
+        &g_check_cb, &g_updater_cls, &g_pathnode_mut, &g_pathnode_frz,
+        &g_npath_index, &g_npath_child_index};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OOOOOOOOO", kwlist, &v[0],
+            &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8]))
         return NULL;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 9; i++) {
         if (v[i]) {
             PyObject *old = *g[i];
             *g[i] = Py_NewRef(v[i]);
