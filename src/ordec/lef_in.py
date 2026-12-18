@@ -13,9 +13,6 @@ from typing import Any
 
 from .core import *
 
-class LefReaderException(Exception):
-    pass
-
 def lef_discover(path, extlib: 'ExtLibrary'):
     import sc_leflib
 
@@ -30,10 +27,6 @@ def lef_discover(path, extlib: 'ExtLibrary'):
             port_spec=pin_spec
         )
     return symbol_funcs
-
-
-def norm_keymap(d: dict[str, Any]) -> dict[str, Any]:
-    return {str(k).lower(): v for k, v in d.items()}
 
 
 def norm_direction(direction: Any) -> str:
@@ -61,64 +54,22 @@ def dir_to_orient(direction: str) -> D4:
     return Orientation.North
 
 
-def macro_name(macro: dict[str, Any]) -> str | None:
-    m = norm_keymap(macro)
-    name = m.get('name') or m.get('macro')
-    return name if isinstance(name, str) and name else None
-
-
 def macro_pins(macro: dict[str, Any]) -> OrderedDict[str, tuple[str, int]]:
-    m = norm_keymap(macro)
-    pins_raw = m.get('pins')
     pins = OrderedDict()
-    if isinstance(pins_raw, dict):
-        for pin_name, pin_data in pins_raw.items():
-            pin_data_norm = norm_keymap(pin_data if isinstance(pin_data, dict) else {})
-            direction = norm_direction(pin_data_norm.get('direction', 'inout'))
-            pins[str(pin_name)] = (direction, 1)
-    elif isinstance(pins_raw, list):
-        for pin_data in pins_raw:
-            if not isinstance(pin_data, dict):
-                continue
-            pin_data_norm = norm_keymap(pin_data)
-            pin_name = pin_data_norm.get('name') or pin_data_norm.get('pin')
-            if not isinstance(pin_name, str) or not pin_name:
-                continue
-            direction = norm_direction(pin_data_norm.get('direction', 'inout'))
-            pins[pin_name] = (direction, 1)
+    for pin_name, pin_data in macro.get('pins', {}).items():
+        pins[pin_name] = (norm_direction(pin_data.get('direction', 'inout')), 1)
     return pins
 
 
-def lef_symbol_specs(lef_data: Any) -> OrderedDict[str, OrderedDict[str, tuple[str, int]]]:
-    if not isinstance(lef_data, dict):
-        raise LefReaderException("Unexpected LEF parse result: expected dict at top level.")
-
-    d = norm_keymap(lef_data)
-    macros_raw = d.get('macros')
-    if isinstance(macros_raw, dict):
-        macros_iter = list(macros_raw.items())
-    elif isinstance(macros_raw, list):
-        macros_iter = list(enumerate(macros_raw))
-    else:
-        raise LefReaderException("Unexpected LEF parse result: missing 'macros' container.")
-
+def lef_symbol_specs(lef_data: dict[str, Any]) -> OrderedDict[str, OrderedDict[str, tuple[str, int]]]:
+    """Pin specs per macro of an sc_leflib.parse() result, skipping macros without pins."""
     symbol_specs = OrderedDict()
-    for macro_key, macro in macros_iter:
-        if not isinstance(macro, dict):
-            continue
-        if isinstance(macro_key, str) and macro_key:
-            name = macro_key
-        else:
-            name = macro_name(macro)
-        if not name:
-            continue
+    for name, macro in lef_data.get('macros', {}).items():
         pin_spec = macro_pins(macro)
-        if len(pin_spec) == 0:
-            continue
-        symbol_specs[name] = pin_spec
-
-    if len(symbol_specs) == 0:
-        raise LefReaderException("No LEF cells with pins found.")
+        if pin_spec:
+            symbol_specs[name] = pin_spec
+    if not symbol_specs:
+        raise ValueError("No LEF cells with pins found.")
     return symbol_specs
 
 
