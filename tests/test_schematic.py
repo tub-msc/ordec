@@ -387,3 +387,7 @@ def test_schematic_subgraph_mismatch():
         s.g = Net(pin=nmos.g)
     with pytest.raises(SubgraphMismatch, match="SchemInstanceConn.there"):
         s.m % SchemInstanceConn(here=s.p, there=res.n)
+    other = Schematic(symbol=res)
+    other.p = Net(pin=res.p)
+    with pytest.raises(SubgraphMismatch, match="SchemInstanceConn.here"):
+        s.n = SchemInstance(nmos.portmap(g=other.p), pos=Vec2R(0, 0))

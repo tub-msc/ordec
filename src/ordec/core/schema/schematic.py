@@ -148,7 +148,7 @@ class Symbol(MixinRenderable, SubgraphRoot):
         def inserter_func(main, sgu, primary_nid):
             main_nid = main.set(symbol=self.subgraph).insert_into(sgu, primary_nid)
             for k, v in kwargs.items():
-                SchemInstanceConn(ref=main_nid, here=v.nid, there=self[k].nid).insert_into(sgu, sgu.nid_generate())
+                SchemInstanceConn(ref=main_nid, here=v, there=self[k]).insert_into(sgu, sgu.nid_generate())
             return main_nid
         return inserter_func
 
