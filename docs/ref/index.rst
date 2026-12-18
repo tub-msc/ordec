@@ -8,6 +8,7 @@ User Reference
    ordb
    ord
    cell_and_viewgen
+   simulators
    schema
    geoprim
    rational

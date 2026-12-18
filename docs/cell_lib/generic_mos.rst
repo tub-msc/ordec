@@ -4,4 +4,4 @@
 .. automodule:: ordec.lib.generic_mos
   :members:
   :undoc-members:
-  :exclude-members: instances, ngspice_netlist, discoverable_instances
+  :exclude-members: instances, ngspice_netlist, vacask_netlist, discoverable_instances

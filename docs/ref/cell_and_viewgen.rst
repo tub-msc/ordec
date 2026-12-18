@@ -190,13 +190,13 @@ then share a row, side by side:
         results = parallel_map(simulate_corner, corners)
 
 Mind that the parallel calls add to the view generations that the server
-runs at once (``ordec -j``), each with its own ngspice process.
+runs at once (``ordec -j``), each with its own simulator process.
 
 These functions are exact no-ops outside the web server (pytest, plain
 scripts), so library code can call them unconditionally. Simulation runs
-via :class:`ordec.sim.simulator.Simulator` report progress automatically:
+via :class:`ordec.sim.Simulator` report progress automatically:
 transient analyses even include a progress fraction (simulated time /
-tstop) and the simulated time itself, derived from the growing ngspice
+tstop) and the simulated time itself, derived from the simulator's growing
 rawfile — no ``progress()`` calls are needed in the view generator for that.
 
 Put anything that changes on *every* update in ``detail`` rather than in

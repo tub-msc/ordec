@@ -237,23 +237,35 @@ class Netlister:
             ret.append(self.name_net(conn.here))
         return ret
 
+    def netlist_leaf(self, inst: SchemInstance):
+        """Adds an instance of a SimLeafCell through its netlisting hook."""
+        inst.symbol.cell.ngspice_netlist(self, inst)
+
+    def add_subckt_call(self, inst: SchemInstance):
+        """Adds an instance of a cell with schematic (subcircuit call)."""
+        self.add(
+            self.name_obj(inst, prefix="x"),
+            self.portmap(inst, self.pinlist(inst.symbol)),
+            self.directory.name_subgraph(inst.symbol),
+        )
+
+    def add_subckt_begin(self, name: str, nets: list[str]):
+        self.add(".subckt", name, nets)
+
+    def add_subckt_end(self, name: str):
+        self.add(".ends", name)
+
     def netlist_schematic(self, s: Schematic):
         for net in s.all(Net):
             self.name_net(net)
 
         subckt_dep = set()
         for inst in s.all(SchemInstance):
-            cell = inst.symbol.cell
-            if isinstance(cell, SimLeafCell):
-                cell.ngspice_netlist(self, inst)
+            if isinstance(inst.symbol.cell, SimLeafCell):
+                self.netlist_leaf(inst)
             else:
-                pins = self.pinlist(inst.symbol)
                 subckt_dep.add(inst.symbol)
-                self.add(
-                    self.name_obj(inst, prefix="x"),
-                    self.portmap(inst, pins),
-                    self.directory.name_subgraph(inst.symbol),
-                )
+                self.add_subckt_call(inst)
         return subckt_dep
 
     def netlist_hier(self, top: Schematic):
@@ -292,19 +304,19 @@ class Netlister:
         while len(subckt_dep - subckt_done) > 0:
             symbol = next(iter(subckt_dep - subckt_done))
             schematic = symbol.cell.schematic
-            self.add(
-                ".subckt",
+            self.add_subckt_begin(
                 self.directory.name_subgraph(symbol),
-                # For the .subckt line, the internal net names are used rather
-                # than the external pin names. This is needed to make sure the
-                # connections work even when there is a mismatch between the
-                # pin and net names. Moreover, the pin names might even be
-                # assigned to something else within the Schematic context.
+                # For the subcircuit header, the internal net names are used
+                # rather than the external pin names. This is needed to make
+                # sure the connections work even when there is a mismatch
+                # between the pin and net names. Moreover, the pin names
+                # might even be assigned to something else within the
+                # Schematic context.
                 [self.name_net(schematic.one(Net.pin_idx.query(pin)))
                     for pin in self.pinlist(symbol)]
             )
             self.indent += 4
             subckt_dep |= self.netlist_schematic(schematic)
             self.indent -= 4
-            self.add(".ends", self.directory.name_subgraph(symbol))
+            self.add_subckt_end(self.directory.name_subgraph(symbol))
             subckt_done.add(symbol)

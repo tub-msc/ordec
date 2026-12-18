@@ -13,6 +13,14 @@ from ..core import *
 # Passives
 # ========
 
+def vacask_passive(netlister, inst, prefix: str, device: str, param: str):
+    """Adds a resistor, capacitor or inductor (VACASK's own device models,
+    terminals p, n) to a VACASK netlist."""
+    netlister.require_load(f"{device}.osdi")
+    netlister.require_model(device, device)
+    netlister.add(netlister.name_obj(inst, prefix=prefix),
+        netlister.terminals(inst, [inst.symbol.p, inst.symbol.n]), device, param)
+
 @public
 class Res(SimLeafCell):
     """Ideal resistor"""
@@ -60,6 +68,12 @@ class Res(SimLeafCell):
         pins = [inst.symbol.p, inst.symbol.n]
         netlister.add(netlister.name_obj(inst, prefix="r"), netlister.portmap(inst, pins), f'r={self.r.compat_str()}')
 
+    def vacask_current_pins(self):
+        return {"i": "p"}
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_passive(netlister, inst, "r", "resistor", f'r={self.r.compat_str()}')
+
     @classmethod
     def discoverable_instances(cls):
         return [cls('1k')]
@@ -100,6 +114,11 @@ class Cap(SimLeafCell):
             netlist_str += f' ic={self.ic.compat_str()}'
         netlister.add(netlister.name_obj(inst, prefix="c"), netlister.portmap(inst, pins), netlist_str)
 
+    def vacask_netlist(self, netlister, inst):
+        vacask_passive(netlister, inst, "c", "capacitor", f'c={self.c.compat_str()}')
+        if self.ic is not None:
+            netlister.add_ic(inst, [inst.symbol.p, inst.symbol.n], self.ic)
+
     @classmethod
     def discoverable_instances(cls):
         return [cls('1p')]
@@ -134,6 +153,12 @@ class Ind(SimLeafCell):
         pins = [inst.symbol.p, inst.symbol.n]
         netlister.add(netlister.name_obj(inst, prefix="l"), netlister.portmap(inst, pins), f'l={self.l.compat_str()}')
 
+    def vacask_current_pins(self):
+        return {"branch": "p"}
+
+    def vacask_netlist(self, netlister, inst):
+        vacask_passive(netlister, inst, "l", "inductor", f'l={self.l.compat_str()}')
+
     @classmethod
     def discoverable_instances(cls):
         return [cls('1u')]
@@ -163,6 +188,14 @@ class Gnd(SimLeafCell):
         pins = [inst.symbol.p]
         netlister.add(netlister.name_obj(inst, prefix="v"), netlister.portmap(inst, pins), '0', f'dc 0')
 
+    def vacask_current_pins(self):
+        return {"branch": "p"}
+
+    def vacask_netlist(self, netlister, inst):
+        netlister.require_model("vsource", "vsource")
+        netlister.add(netlister.name_obj(inst, prefix="v"),
+            f"({netlister.portmap(inst, [inst.symbol.p])[0]} 0)", "vsource", "dc=0")
+
 @public
 class NoConn(SimLeafCell):
     """No connection"""
@@ -184,6 +217,9 @@ class NoConn(SimLeafCell):
         # We need to name the instance, else highlevel.py raises an error at some point.
         netlister.name_obj(inst)
         # But nothing is added to the netlist.
+
+    def vacask_netlist(self, netlister, inst):
+        self.ngspice_netlist(netlister, inst)
 
 # Voltage & current sources
 # =========================
@@ -238,9 +274,36 @@ class AcStimulusMixin:
             spec += f" {self.ac_phase.compat_str()}"
         return [spec]
 
+    def vacask_current_pins(self):
+        # vsource has a branch current, isource only an output variable.
+        return {"branch": "p"} if self.spice_letter == "v" else {"i": "p"}
+
+    def vacask_source(self, netlister, inst, *params):
+        """
+        Adds the source as VACASK vsource or isource (by spice_letter)
+        with the given waveform parameters and the AC stimulus.
+        """
+        master = {"v": "vsource", "i": "isource"}[self.spice_letter]
+        netlister.require_model(master, master)
+        ac = []
+        if self.ac_mag is not None:
+            ac.append(f"mag={self.ac_mag.compat_str()}")
+            if self.ac_phase is not None:
+                ac.append(f"phase={self.ac_phase.compat_str()}")
+        netlister.add(
+            netlister.name_obj(inst, prefix=self.spice_letter),
+            netlister.terminals(inst, [inst.symbol.p, inst.symbol.n]),
+            master, *params, *ac)
+
+    @staticmethod
+    def vacask_params(**params) -> list[str]:
+        """name=value parameters of the set (not None) values."""
+        return [f"{k}={R(v).compat_str()}" for k, v in params.items() if v is not None]
+
 @public
 class Vdc(AcStimulusMixin, SimLeafCell):
     """DC voltage source"""
+    spice_letter = "v"
     dc = Parameter(R, optional=True) #: DC voltage in volt; 0 if unset.
     ac_mag = Parameter(R, optional=True) #: AC magnitude for small-signal (AC) analysis; no AC stimulus if unset.
     ac_phase = Parameter(R, optional=True) #: AC phase in degrees; 0 if unset.
@@ -279,6 +342,9 @@ class Vdc(AcStimulusMixin, SimLeafCell):
             self.ngspice_ac_spec(),
         )
 
+    def vacask_netlist(self, netlister, inst):
+        self.vacask_source(netlister, inst, *self.vacask_params(dc=self.dc))
+
     @classmethod
     def discoverable_instances(cls):
         return [cls('1')]
@@ -286,6 +352,7 @@ class Vdc(AcStimulusMixin, SimLeafCell):
 @public
 class Idc(AcStimulusMixin, SimLeafCell):
     """DC current source"""
+    spice_letter = "i"
     dc = Parameter(R, optional=True) #: DC current in ampere; 0 if unset.
     ac_mag = Parameter(R, optional=True) #: AC magnitude for small-signal (AC) analysis; no AC stimulus if unset.
     ac_phase = Parameter(R, optional=True) #: AC phase in degrees; 0 if unset.
@@ -318,6 +385,9 @@ class Idc(AcStimulusMixin, SimLeafCell):
             self.ngspice_dc_spec(),
             self.ngspice_ac_spec(),
         )
+
+    def vacask_netlist(self, netlister, inst):
+        self.vacask_source(netlister, inst, *self.vacask_params(dc=self.dc))
 
     @classmethod
     def discoverable_instances(cls):
@@ -363,9 +433,14 @@ class PwlMixin(Cell):
         args = " ".join(x.compat_str() for point in self.pwl for x in point)
         return f"PWL({args})"
 
+    def vacask_netlist(self, netlister, inst):
+        wave = ", ".join(x.compat_str() for point in self.pwl for x in point)
+        self.vacask_source(netlister, inst, 'type="pwl"', f"wave=[{wave}]")
+
 @public
 class Vpwl(AcStimulusMixin, PwlMixin, SimLeafCell):
     """Piecewise linear voltage source (SPICE PWL)."""
+    spice_letter = "v"
     ac_mag = Parameter(R, optional=True) #: AC magnitude for small-signal (AC) analysis; no AC stimulus if unset.
     ac_phase = Parameter(R, optional=True) #: AC phase in degrees; 0 if unset.
 
@@ -415,9 +490,28 @@ class Vpwl(AcStimulusMixin, PwlMixin, SimLeafCell):
     def discoverable_instances(cls):
         return [cls(pwl=((0, 0), ("1u", 1)))]
 
+def vacask_pulse_netlist(cell, netlister, inst):
+    """
+    VACASK netlisting of the pulse sources Vpulse and Ipulse. VACASK's
+    defaults for unset times differ from ngspice's, whose depend on the
+    transient analysis: without pulse_width, the pulse stays at
+    pulsed_value (ngspice: width tstop), an unset fall_time equals the rise
+    time (ngspice: tstep; VACASK would not fall at all).
+    """
+    rise = cell.rise_time
+    fall = None
+    if cell.pulse_width is not None:
+        fall = cell.rise_time if cell.fall_time is None else cell.fall_time
+        if fall is None:
+            fall = rise = R("1n") # VACASK's default rise time
+    cell.vacask_source(netlister, inst, 'type="pulse"', *cell.vacask_params(
+        val0=cell.initial_value, val1=cell.pulsed_value, delay=cell.delay_time,
+        rise=rise, fall=fall, width=cell.pulse_width, period=cell.period))
+
 @public
 class Vpulse(AcStimulusMixin, SimLeafCell):
     """Pulse voltage source (SPICE PULSE)."""
+    spice_letter = "v"
     initial_value = Parameter(R, optional=True) #: Voltage before pulse; 0 if unset.
     pulsed_value = Parameter(R) #: Voltage during pulse.
     delay_time = Parameter(R, optional=True) #: Delay before first pulse; 0 if unset.
@@ -476,6 +570,9 @@ class Vpulse(AcStimulusMixin, SimLeafCell):
             tran_spec
         )
 
+    def vacask_netlist(self, netlister, inst):
+        vacask_pulse_netlist(self, netlister, inst)
+
     @classmethod
     def discoverable_instances(cls):
         return [cls(pulsed_value=1)]
@@ -483,6 +580,7 @@ class Vpulse(AcStimulusMixin, SimLeafCell):
 @public
 class Vsin(AcStimulusMixin, SimLeafCell):
     """Sinusoidal voltage source (SPICE SIN)."""
+    spice_letter = "v"
     dc = Parameter(R, optional=True) #: DC offset; 0 if unset.
     amplitude = Parameter(R) #: Peak amplitude of the sinusoid (transient analysis only).
     freq = Parameter(R) #: Frequency in Hz.
@@ -533,6 +631,12 @@ class Vsin(AcStimulusMixin, SimLeafCell):
             tran_spec
         )
 
+    def vacask_netlist(self, netlister, inst):
+        # The amplitude has no default here, while VACASK's is 1.
+        self.vacask_source(netlister, inst, 'type="sine"', *self.vacask_params(
+            sinedc=self.dc, ampl=self.amplitude, freq=self.freq,
+            delay=self.delay, theta=self.damping))
+
     @classmethod
     def discoverable_instances(cls):
         return [cls(amplitude=1, freq="1k")]
@@ -540,6 +644,7 @@ class Vsin(AcStimulusMixin, SimLeafCell):
 @public
 class Ipwl(AcStimulusMixin, PwlMixin, SimLeafCell):
     """Piecewise linear current source (SPICE PWL)."""
+    spice_letter = "i"
     ac_mag = Parameter(R, optional=True) #: AC magnitude for small-signal (AC) analysis; no AC stimulus if unset.
     ac_phase = Parameter(R, optional=True) #: AC phase in degrees; 0 if unset.
 
@@ -599,6 +704,7 @@ class Ipwl(AcStimulusMixin, PwlMixin, SimLeafCell):
 @public
 class Ipulse(AcStimulusMixin, SimLeafCell):
     """Pulse current source (SPICE PULSE)."""
+    spice_letter = "i"
     initial_value = Parameter(R, optional=True) #: Current before pulse; 0 if unset.
     pulsed_value = Parameter(R) #: Current during pulse.
     delay_time = Parameter(R, optional=True) #: Delay before first pulse; 0 if unset.
@@ -665,6 +771,9 @@ class Ipulse(AcStimulusMixin, SimLeafCell):
             tran_spec
         )
 
+    def vacask_netlist(self, netlister, inst):
+        vacask_pulse_netlist(self, netlister, inst)
+
     @classmethod
     def discoverable_instances(cls):
         return [cls(pulsed_value="1m")]
@@ -672,6 +781,7 @@ class Ipulse(AcStimulusMixin, SimLeafCell):
 @public
 class Isin(AcStimulusMixin, SimLeafCell):
     """Sinusoidal current source (SPICE SIN)."""
+    spice_letter = "i"
     dc = Parameter(R, optional=True) #: DC offset; 0 if unset.
     amplitude = Parameter(R) #: Peak amplitude of the sinusoid (transient analysis only).
     freq = Parameter(R) #: Frequency in Hz.
@@ -731,6 +841,12 @@ class Isin(AcStimulusMixin, SimLeafCell):
             self.ngspice_ac_spec(),
             tran_spec
         )
+
+    def vacask_netlist(self, netlister, inst):
+        # The amplitude has no default here, while VACASK's is 1.
+        self.vacask_source(netlister, inst, 'type="sine"', *self.vacask_params(
+            sinedc=self.dc, ampl=self.amplitude, freq=self.freq,
+            delay=self.delay, theta=self.damping))
 
     @classmethod
     def discoverable_instances(cls):
@@ -827,6 +943,29 @@ class DependentSource(SimLeafCell):
             out, ctrl, self.gain.compat_str(),
         )
 
+    def vacask_current_pins(self):
+        # Voltage outputs have a branch current, current outputs only an
+        # output variable.
+        return {"branch": "p"} if self.voltage_out else {"i": "p"}
+
+    def vacask_netlist(self, netlister, inst):
+        master = {"e": "vcvs", "g": "vccs", "h": "ccvs", "f": "cccs"}[self.spice_letter]
+        netlister.require_model(master, master)
+        params = [f"gain={self.gain.compat_str()}"]
+        if self.current_ctrl:
+            # Controlled by the branch current of a 0 V sense source between
+            # cp and cn, as in ngspice_netlist.
+            sense = netlister.name_sense(inst, inst.symbol.cp)
+            netlister.require_model("vsource", "vsource")
+            netlister.add(sense, netlister.terminals(inst, [inst.symbol.cp, inst.symbol.cn]),
+                "vsource", "dc=0")
+            pins = [inst.symbol.p, inst.symbol.n]
+            params.append(f'ctlinst="{sense}"')
+        else:
+            pins = [inst.symbol.p, inst.symbol.n, inst.symbol.cp, inst.symbol.cn]
+        netlister.add(netlister.name_obj(inst, prefix=self.spice_letter),
+            netlister.terminals(inst, pins), master, *params)
+
     @classmethod
     def discoverable_instances(cls):
         if inspect.isabstract(cls):
@@ -916,6 +1055,10 @@ class ExprSource(SimLeafCell):
             nets,
             f"{self.quantity}={self.ngspice_expr(dict(zip(['p', 'n'], nets)))}",
         )
+
+    def vacask_netlist(self, netlister, inst):
+        from ..sim import SimulatorUnsupported
+        raise SimulatorUnsupported(f"{self}: expr is in ngspice syntax, which VACASK does not support.")
 
     @classmethod
     def discoverable_instances(cls):

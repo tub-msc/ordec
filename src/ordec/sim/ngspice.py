@@ -1,27 +1,22 @@
 # SPDX-FileCopyrightText: 2025 ORDeC contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pure ngspice subprocess wrapper with no ORDB knowledge.
+"""ngspice support: batch-mode subprocess wrapper (ngspice_batch) and the
+ngspice backend of Simulator (class Ngspice)."""
 
-Provides ngspice_batch() for running ngspice in batch mode and parsing
-binary rawfiles into SimArray results."""
-
-import mmap
 import os
 import re
-import struct
 import sys
 import shutil
 import tempfile
-import threading
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-import subprocess
 from typing import Optional
 
-from ..core import R, Quantity, SimArray, SimArrayField
-from ..core.genrun import progress, checkpoint, cancelable_subprocess
+from ..core import R, SimArray
+from ..schematic import Netlister, NgspiceOptions
+from .batch import parse_raw, run_batch, RawfileMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -98,192 +93,6 @@ def name_print_to_raw(name: str) -> str:
       return f"v({s})"
 
 
-# Quantities for the vector types that ngspice defines with a unit
-# (typesdef.c); used to tag SimArray fields when parsing rawfiles. The
-# unit-less types (notype, pole, zero, s-param) stay untagged, as does
-# phase, whose unit is not recorded in the rawfile (see Quantity).
-RAW_TYPE_QUANTITIES = {
-    'time': Quantity.TIME,
-    'frequency': Quantity.FREQUENCY,
-    'voltage': Quantity.VOLTAGE,
-    'current': Quantity.CURRENT,
-    'voltage-density': Quantity.VOLTAGE_DENSITY,
-    'current-density': Quantity.CURRENT_DENSITY,
-    'voltage^2-density': Quantity.VOLTAGE_SQUARED_DENSITY,
-    'current^2-density': Quantity.CURRENT_SQUARED_DENSITY,
-    'voltage^2': Quantity.VOLTAGE_SQUARED,
-    'current^2': Quantity.CURRENT_SQUARED,
-    'temp-sweep': Quantity.TEMPERATURE,
-    'res-sweep': Quantity.RESISTANCE,
-    'impedance': Quantity.IMPEDANCE,
-    'admittance': Quantity.ADMITTANCE,
-    'power': Quantity.POWER,
-    'decibel': Quantity.DECIBEL,
-    'capacitance': Quantity.CAPACITANCE,
-    'charge': Quantity.CHARGE,
-    'temperature': Quantity.TEMPERATURE,
-}
-
-def parse_raw(fn, use_mmap=True) -> SimArray:
-    """Parse a ngspice binary rawfile.
-
-    Returns a SimArray whose fields carry name, dtype and quantity metadata.
-    Real simulations (tran, op) yield float64 values; AC simulations yield
-    complex128 values.
-
-    Args:
-        fn: Path to the rawfile.
-        use_mmap: If True (default), back the data with an mmap so the
-            OS pages in only the columns actually accessed. Falls back
-            to a plain read when False or when the file is empty.
-    """
-    info = {}
-    var_names = []
-    var_quantities = []
-
-    with open(fn, "rb") as f:
-        while True:
-            line = f.readline()
-            if not line:
-                raise ValueError("Unexpected EOF while reading rawfile header")
-            l = line.rstrip(b"\n").decode("ascii")
-
-            if l.startswith("\t"):
-                parts = l.split("\t")
-                if len(parts) < 4:
-                    raise ValueError(f"Malformed variable line in rawfile: {l!r}")
-                _, var_idx, var_name, var_type = parts[:4]
-                assert int(var_idx) == len(var_names)
-                var_names.append(var_name)
-                # The AC frequency scale is typed "frequency grid=3",
-                # hence the split.
-                var_quantities.append(
-                    RAW_TYPE_QUANTITIES.get(var_type.split(' ', 1)[0]))
-            else:
-                if ":" not in l:
-                    raise ValueError(f"Malformed header line in rawfile: {l!r}")
-                lhs, rhs = l.split(":", 1)
-                info[lhs] = rhs.strip()
-                if lhs == "Binary":
-                    break
-
-        if "No. Variables" not in info or "No. Points" not in info:
-            raise ValueError("Missing required rawfile header fields")
-        if len(var_names) != int(info["No. Variables"]):
-            raise ValueError(
-                f"Rawfile variable count mismatch: parsed {len(var_names)}, "
-                f"header says {info['No. Variables']}"
-            )
-        no_points = int(info["No. Points"])
-
-        # AC simulations store complex-valued vectors; transient/op use real.
-        is_complex = "complex" in info.get("Flags", "").lower()
-        dtype = 'c16' if is_complex else 'f8'
-
-        fields = tuple(
-            SimArrayField(name, dtype, quantity)
-            for name, quantity in zip(var_names, var_quantities)
-        )
-
-        # Calculate expected bytes per record
-        field_size = 16 if is_complex else 8
-        record_size = field_size * len(var_names)
-        expected_bytes = record_size * no_points
-
-        if use_mmap and expected_bytes > 0:
-            data_offset = f.tell()
-            # mmap holds its own reference to the underlying fd, so it
-            # remains valid after the `with` closes the Python file object.
-            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-            # Slicing mmap directly copies into bytes; memoryview gives
-            # a zero-copy slice that still references the mmap.
-            mv = memoryview(mm)[data_offset : data_offset + expected_bytes]
-            if len(mv) != expected_bytes:
-                raise ValueError(
-                    f"Expected {expected_bytes} bytes, got {len(mv)}"
-                )
-            return SimArray(fields, mv)
-        else:
-            data = f.read(expected_bytes)
-            if len(data) != expected_bytes:
-                raise ValueError(
-                    f"Expected {expected_bytes} bytes, got {len(data)}"
-                )
-            return SimArray(fields, data)
-
-
-def format_time(t: float) -> str:
-    """
-    Format a time in seconds for display, e.g. 0.0012345 -> "1.235ms".
-    Rounds to 4 significant digits and reuses R's SI suffixes; the
-    trailing "." that R appends to suffix-less numbers is dropped.
-    """
-    return str(R(float(f"{t:.4g}"))).rstrip('.') + 's'
-
-
-class RawfileMonitor:
-    """Progress monitor for a binary rawfile that ngspice batch mode is
-    still writing.
-
-    Batch mode streams the rawfile during simulation: header first (with
-    "No. Points: 0", patched on completion), then data rows appended
-    continuously. The first variable of each row is the independent
-    variable (time for tran), so the last complete row tells how far the
-    simulation has come.
-    """
-    def __init__(self, fn, tstop: R):
-        self.fn = Path(fn)
-        self.tstop = float(R(tstop))
-        self.data_offset = None
-        self.row_size = None
-
-    def _parse_header(self) -> bool:
-        """Try to parse the rawfile header; returns True once complete."""
-        try:
-            with open(self.fn, "rb") as f:
-                head = f.read(65536)
-        except OSError:
-            return False
-        m = re.search(rb"^Binary:\n", head, re.MULTILINE)
-        if not m:
-            return False
-        header = head[:m.end()]
-        m_nvars = re.search(rb"No\. Variables:\s*(\d+)", header)
-        if not m_nvars:
-            return False
-        n_vars = int(m_nvars.group(1))
-        m_flags = re.search(rb"Flags:\s*([^\n]*)", header)
-        is_complex = m_flags and (b"complex" in m_flags.group(1))
-        self.row_size = n_vars * (16 if is_complex else 8)
-        self.data_offset = m.end()
-        return True
-
-    def poll(self) -> Optional[tuple[float, float]]:
-        """
-        Simulation progress as (fraction of tstop, simulated time in
-        seconds), or None if not known yet.
-        """
-        if self.data_offset is None and not self._parse_header():
-            return None
-        if self.tstop <= 0:
-            return None
-        try:
-            file_size = os.path.getsize(self.fn)
-            n_rows = (file_size - self.data_offset) // self.row_size
-            if n_rows <= 0:
-                return None
-            with open(self.fn, "rb") as f:
-                f.seek(self.data_offset + (n_rows - 1) * self.row_size)
-                buf = f.read(8)
-        except OSError:
-            return None
-        if len(buf) < 8:
-            return None
-        t_last = struct.unpack("<d", buf)[0]
-        return min(t_last / self.tstop, 1.0), t_last
-
-
-
 def _ngspice_executable() -> str:
     """Return the ngspice executable name for the current platform."""
     if sys.platform == "win32" and shutil.which("ngspice_con"):
@@ -329,75 +138,18 @@ def ngspice_batch(netlist: str, spiceinit_commands: list[str] | None = None,
         (tmppath / "netlist.sp").write_text(netlist)
 
         rawfile = tmppath / "sim.raw"
-        if tran_tstop is not None:
-            monitor = RawfileMonitor(rawfile, tran_tstop)
-        else:
-            monitor = None
-            progress("Running ngspice")
-
-        # Ngspice starts one OpenMP thread per core, and idle OpenMP threads
-        # spin by default. When several ngspice processes share the cores
-        # (parallel tests, concurrent view generation, hub instances), the
-        # spinning threads starve each other and sub-second simulations
-        # take minutes. Passive waiting avoids this; a value set by the
-        # user takes precedence.
-        env = dict(env or os.environ)
-        env.setdefault('OMP_WAIT_POLICY', 'passive')
-
+        monitor = None if tran_tstop is None else RawfileMonitor(rawfile, tran_tstop)
         exe = _ngspice_executable()
         logger.debug("Running ngspice batch: %s", exe)
-        p = subprocess.Popen(
-            [exe, "-b", "-r", "sim.raw", "netlist.sp"],
-            cwd=tmpdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env=env)
-
-        # Drain stdout on a side thread: reading here would block the
-        # progress-poll loop, not reading at all could stall ngspice on a
-        # full pipe buffer.
-        stdout_chunks = []
-        def drain_stdout():
-            for chunk in iter(lambda: p.stdout.read(65536), b""):
-                stdout_chunks.append(chunk)
-        reader = threading.Thread(target=drain_stdout, daemon=True)
-        reader.start()
-
-        try:
-            with cancelable_subprocess(p):
-                while True:
-                    try:
-                        p.wait(timeout=0.25)
-                        break
-                    except subprocess.TimeoutExpired:
-                        pass
-                    checkpoint()
-                    if monitor is not None:
-                        polled = monitor.poll()
-                        if polled is not None:
-                            frac, t_now = polled
-                            progress("Transient simulation", frac,
-                                detail=f"{format_time(t_now)} / "
-                                    f"{format_time(monitor.tstop)}")
-        finally:
-            # On cancellation, make sure ngspice is dead before the
-            # temp dir is cleaned up.
-            if p.poll() is None:
-                p.kill()
-                p.wait()
-            reader.join()
-
-        stdout_text = b"".join(stdout_chunks).decode("ascii", errors="replace")
+        returncode, stdout_text = run_batch(
+            [exe, "-b", "-r", "sim.raw", "netlist.sp"], tmpdir,
+            env or os.environ, monitor, "Running ngspice")
         logger.debug("ngspice batch stdout:\n%s", stdout_text)
 
-        if p.returncode != 0:
-            # A kill from request_cancel() lands here; report the
-            # cancellation rather than a spurious ngspice failure. Guarded
-            # on returncode so a run that completed just before the cancel
-            # still returns its data.
-            checkpoint()
         check_errors(stdout_text)
-        if p.returncode != 0:
+        if returncode != 0:
             raise NgspiceError(
-                f"ngspice exited with code {p.returncode}:\n{stdout_text}")
+                f"ngspice exited with code {returncode}:\n{stdout_text}")
 
         if not rawfile.exists():
             raise NgspiceError(
@@ -405,3 +157,139 @@ def ngspice_batch(netlist: str, spiceinit_commands: list[str] | None = None,
 
         return parse_raw(rawfile)
 
+
+
+def parse_signal_name(name):
+    """Parse a rawfile-style ngspice signal name into (node_name, subname).
+
+    Returns (node_name, subname) where subname is None for voltage nodes,
+    or a string like "branch" / "is" for currents and device parameters.
+    """
+    def strip_type_prefix(s):
+        """Strip single-letter SPICE device type prefix (e.g. 'm.', 'n.')."""
+        if len(s) > 2 and s[1] == '.' and s[0].isalpha():
+            return s[2:]
+        return s
+
+    if name.startswith("v(") and name.endswith(")"):
+        inner = name[2:-1]
+        if inner.startswith("@") and "[" in inner:
+            bracket = inner.index("[")
+            return (strip_type_prefix(inner[1:bracket]), inner[bracket+1:-1])
+        if "#" in inner:
+            inner = strip_type_prefix(inner)
+            path, param = inner.rsplit("#", 1)
+            return (path, param)
+        return (inner, None)
+    if name.startswith("i(") and name.endswith(")"):
+        inner = name[2:-1]
+        if inner.startswith("@") and "[" in inner:
+            bracket = inner.index("[")
+            return (strip_type_prefix(inner[1:bracket]), inner[bracket+1:-1])
+        if ":" in inner:
+            inst, port = inner.rsplit(":", 1)
+            return (inst, port)
+        return (inner, "branch")
+    if name.startswith("@") and "[" in name:
+        bracket = name.index("[")
+        return (strip_type_prefix(name[1:bracket]), name[bracket+1:-1])
+    return (name, None)
+
+
+class Ngspice:
+    """
+    ngspice backend of :class:`ordec.sim.Simulator`: netlist dialect
+    (:class:`ordec.schematic.Netlister` and the ngspice_* hooks of
+    SimLeafCell), analysis cards, batch run and signal names.
+    """
+    name = "ngspice"
+    options_class = NgspiceOptions
+
+    def netlister(self, directory, enable_savecurrents, corner, options) -> Netlister:
+        return Netlister(directory, enable_savecurrents=enable_savecurrents,
+            corner=corner, options=options)
+
+    def current_pins(self, cell) -> dict[str, str]:
+        return cell.ngspice_current_pins()
+
+    def internal_device(self, cell) -> str|None:
+        return cell.ngspice_internal_device()
+
+    def add_saves(self, netlister, leaves, save_params):
+        """
+        Adds .save directives. Pin currents need none (.option
+        savecurrents, see Netlister.netlist_hier); with save_params, the
+        device parameters listed by each leaf cell's ngspice_save_params
+        are saved in addition to everything else.
+
+        Args:
+            leaves: (hierarchical name, cell) of all leaf instances.
+
+        Devices below the top level must be referenced with their device
+        type letter prefixed (e.g. ``@m.xdut.mm1[gm]``). PDK cells that
+        wrap the actual device in a model subcircuit report the inner
+        device name via ngspice_internal_device (e.g. ihp130's
+        ``nsg13_lv_nmos``), which is appended to the path.
+        """
+        if not save_params:
+            return
+        netlister.add(".save all")
+        for name, cell in leaves:
+            params = cell.ngspice_save_params()
+            if not params:
+                continue
+            internal = cell.ngspice_internal_device()
+            if internal is not None:
+                name = f"{internal[0]}.{name}.{internal}"
+            elif "." in name:
+                name = f"{name.split('.')[-1][0]}.{name}"
+            for param in params:
+                netlister.add(f".save @{name}[{param}]")
+
+    def add_op(self, netlister):
+        netlister.add(".op")
+
+    def add_tran(self, netlister, tstep, tstop, tstart, tmax, uic):
+        args = [tstep.compat_str(), tstop.compat_str(), tstart.compat_str()]
+        if tmax is not None:
+            args.append(tmax.compat_str())
+        if uic:
+            args.append("uic")
+        netlister.add(".tran", *args)
+
+    def add_ac(self, netlister, scheme, n, fstart, fstop):
+        netlister.add(".ac", scheme, str(n), fstart.compat_str(), fstop.compat_str())
+
+    def add_dc_sweep(self, netlister, source_name, start, stop, step_count):
+        step = (stop - start) / R(step_count - 1)
+        netlister.add(".dc", source_name,
+            start.compat_str(), stop.compat_str(), step.compat_str())
+
+    def add_temp_sweep(self, netlister, start, stop, step_count):
+        step = (stop - start) / R(step_count - 1)
+        netlister.add(".dc", "temp",
+            start.compat_str(), stop.compat_str(), step.compat_str())
+
+    def collect_setup(self, netlister) -> tuple[list[str], dict[str, str]]:
+        """Spiceinit commands and environment from the netlister's
+        ngspice setup functions (Netlister.require_ngspice_setup)."""
+        commands = []
+        env = dict(os.environ)
+        for func in netlister.ngspice_setup_funcs:
+            setup = func()
+            commands.extend(setup.commands)
+            for k, v in setup.env.items():
+                if k in env and env[k] != v:
+                    raise ValueError(
+                        f"Conflicting ngspice env for {k!r}: "
+                        f"{env[k]!r} vs {v!r}")
+                env[k] = v
+        return commands, env
+
+    def run(self, netlister, tran_tstop=None) -> SimArray:
+        commands, env = self.collect_setup(netlister)
+        return ngspice_batch(netlister.out(), spiceinit_commands=commands,
+            env=env, tran_tstop=tran_tstop)
+
+    def signal_name(self, fid: str) -> tuple[str, str|None]:
+        return parse_signal_name(fid)

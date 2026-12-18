@@ -100,6 +100,29 @@
       makeWrapper $out/lib/openvaf-r $out/bin/openvaf-r --prefix PATH : ${pkgs.binutils-unwrapped}/bin
     '';
 
+    # 0.3.4 instead of nixpkgs' 0.3.3, which deviates from ngspice by 24% on
+    # IHP's dantenna diode. The OpenVAF of nixpkgs (24.0.1) crashes on the
+    # ideal transmission line model, which ORDeC does not use. The test suite
+    # is not run: tests of the removed model and of the periodic steady state
+    # analysis, which ORDeC does not use either, fail. Without the copy of
+    # OpenVAF that VACASK installs: it references all of LLVM (550 MiB, see
+    # openvaf-slim) and collides with openvaf-slim in the images.
+    vacask = pkgs.vacask.overrideAttrs (old: {
+      version = "0.3.4";
+      src = pkgs.fetchFromCodeberg {
+        owner = "arpadbuermen";
+        repo = "VACASK";
+        tag = "_0.3.4";
+        hash = "sha256-lJLJr6nk3po2T7zzrFmTI+9iEjSYpSSS8haVO+3QDGE=";
+      };
+      postPatch = old.postPatch + ''
+        sed -i '/"tline_ideal.va"/d' devices/CMakeLists.txt
+      '';
+      buildInputs = old.buildInputs ++ [ pkgs.openblasCompat ];
+      postInstall = "rm $out/bin/openvaf-r";
+      doCheck = false;
+    });
+
     # Yosys without yosys-config (for plugin builds; references gcc) and the
     # formal verification scripts. Yosys finds its share dir relative to the
     # binary.
@@ -180,9 +203,9 @@
     };
 
     # For development: with yosys-config and the OpenVAF build dependencies.
-    tools = [ ngspice klayout magic-vlsi yosys openvaf ];
+    tools = [ ngspice vacask klayout magic-vlsi yosys openvaf ];
     # For the ordec package, the images and tests.yaml.
-    runtimeTools = [ ngspice klayout magic-vlsi yosys-slim openvaf-slim ];
+    runtimeTools = [ ngspice vacask klayout magic-vlsi yosys-slim openvaf-slim ];
 
     # Python
     # ======
@@ -273,7 +296,7 @@
     };
   in {
     packages.${system} = {
-      inherit ngspice klayout magic-vlsi yosys yosys-slim openvaf openvaf-slim pdk-sky130 pdk-ihp-sg13g2;
+      inherit ngspice vacask klayout magic-vlsi yosys yosys-slim openvaf openvaf-slim pdk-sky130 pdk-ihp-sg13g2;
       inherit ordec image-env image hub-image;
       inherit (py) web;
       default = ordec;

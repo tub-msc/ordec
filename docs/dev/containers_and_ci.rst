@@ -3,7 +3,7 @@
 Packaging and CI
 ================
 
-*flake.nix* defines how ORDeC is built with Nix: the ordec package, the tools (Ngspice, KLayout, Magic, Yosys, OpenVAF), the PDKs (SKY130, IHP-Open-PDK), the development shells (see :ref:`dev_setup`) and the Docker images. *flake.lock* pins the nixpkgs revision and with it the versions of everything.
+*flake.nix* defines how ORDeC is built with Nix: the ordec package, the tools (Ngspice, VACASK, KLayout, Magic, Yosys, OpenVAF), the PDKs (SKY130, IHP-Open-PDK), the development shells (see :ref:`dev_setup`) and the Docker images. *flake.lock* pins the nixpkgs revision and with it the versions of everything.
 
 The ordec package
 -----------------
@@ -41,7 +41,7 @@ Automated tests
 Binary cache
 ------------
 
-What *flake.nix* builds itself (KLayout with its Qt, Yosys, Ngspice, the PDKs, ordec) is not in the binary cache of nixpkgs. It is kept in the public Cachix cache `ordec <https://app.cachix.org/cache/ordec>`__, which drops the least recently used entries when it reaches 5 GB. *tests.yaml* and *build.yaml* push everything they build, using the repository secret ``CACHIX_AUTH_TOKEN``. Without the cache, building KLayout, Qt and Yosys takes one to two hours.
+What *flake.nix* builds itself (KLayout with its Qt, Yosys, Ngspice, VACASK, the PDKs, ordec) is not in the binary cache of nixpkgs. It is kept in the public Cachix cache `ordec <https://app.cachix.org/cache/ordec>`__, which drops the least recently used entries when it reaches 5 GB. *tests.yaml* and *build.yaml* push everything they build, using the repository secret ``CACHIX_AUTH_TOKEN``. Without the cache, building KLayout, Qt and Yosys takes one to two hours.
 
 Updating the pinned versions
 ----------------------------
