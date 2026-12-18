@@ -60,13 +60,13 @@ let
     # run by scikit-build-core, not by the CMake hook of nixpkgs.
     sc-leflib = ps.buildPythonPackage rec {
       pname = "sc-leflib";
-      version = "0.5.2";
+      version = "0.5.3";
       pyproject = true;
       src = ps.pkgs.fetchFromGitHub {
         owner = "siliconcompiler";
         repo = "sc-leflib";
         tag = "v${version}";
-        hash = "sha256-+b4sFy4jQZpAg6hPW03LeVnt5s+0jRKeL3HUjCUTOgg=";
+        hash = "sha256-MvbrWFUM7Gvld8OQIcaCztwOEDW+gWOXN6y+c1Zlx/Y=";
       };
       build-system = [ ps.scikit-build-core ps.setuptools-scm ps.cython ps.cython-cmake ];
       nativeBuildInputs = [ ps.pkgs.cmake ps.pkgs.ninja ps.pkgs.bison ];
