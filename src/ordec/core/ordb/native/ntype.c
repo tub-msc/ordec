@@ -276,8 +276,9 @@ apply_factory(const AttrInfo *ai, PyObject *v)
     if (ai->fmode == F_REF) {
         if (!v || v == Py_None)
             Py_RETURN_NONE;
+        // Nodes are kept for the subgraph check on write (rec_make).
         if (PyObject_TypeCheck(v, Node_Type) && ((NodeObj *)v)->nid >= 0)
-            return PyLong_FromLongLong(((NodeObj *)v)->nid);
+            return Py_NewRef(v);
         if (PyLong_Check(v))
             return Py_NewRef(v);
         PyErr_SetString(PyExc_TypeError, ai->ref_kind == REF_LOCAL

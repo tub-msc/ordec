@@ -373,3 +373,17 @@ def test_symbol_areas():
     assert len(symbol_areas(Or2().symbol)) == 1
     assert symbol_areas(Nmos().symbol) == []
     assert symbol_areas(Ind(l=1).symbol) == []
+
+def test_schematic_subgraph_mismatch():
+    """Pins must be taken from the symbol that a reference points into, not
+    from another symbol in which the same nid exists."""
+    res, nmos = Res(r=R('1k')).symbol, Nmos().symbol
+    s = Schematic(symbol=res)
+    s.p = Net(pin=res.p)
+    s.m = SchemInstance(pos=Vec2R(0, 0), symbol=nmos)
+    s.m % SchemInstanceConn(here=s.p, there=nmos.g)
+    with pytest.raises(SubgraphMismatch, match="ExternalRef Net.pin was"
+        " assigned a node of another subgraph"):
+        s.g = Net(pin=nmos.g)
+    with pytest.raises(SubgraphMismatch, match="SchemInstanceConn.there"):
+        s.m % SchemInstanceConn(here=s.p, there=res.n)

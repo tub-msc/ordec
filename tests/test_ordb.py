@@ -1062,6 +1062,49 @@ def test_index_externalref_by_node():
     q = list(s.all(NodeExtRef.eref_idx.query(s_ref.n1)))
     assert [n.nid for n in q] == [s.e1.nid, s.e2.nid]
 
+def test_subgraph_mismatch():
+    """A Node assigned to a reference must be of the referenced subgraph, not
+    just have a nid that exists there."""
+    class Person(Node):
+        in_subgraphs=[MyHead]
+        friend = LocalRef(Node)
+
+    class NodeExtRef(Node):
+        in_subgraphs=[MyHead]
+        subg = SubgraphRef(MyHead)
+        eref = ExternalRef(MyNode, of_subgraph=lambda c: c.subg)
+
+    other = MyHead()
+    other.x = Person()
+    s = MyHead()
+    s.a = Person()
+    before = s.freeze()
+    with pytest.raises(SubgraphMismatch, match="LocalRef Person.friend was"
+        " assigned a node of another subgraph"):
+        s % Person(friend=other.x)
+    with pytest.raises(SubgraphMismatch):
+        s.a.friend = before.a # a snapshot is another subgraph
+    assert s.freeze() == before
+    # Rejected before writing: the updater stays usable.
+    with s.updater():
+        s.b = Person(friend=s.a)
+        with pytest.raises(SubgraphMismatch):
+            s.b.friend = other.x
+    assert s.b.friend == s.a
+
+    def ref_subgraph(label):
+        r = MyHead()
+        r[label] = MyNode(label=label)
+        return r.freeze()
+    s1, s2 = ref_subgraph('a'), ref_subgraph('b')
+    with pytest.raises(SubgraphMismatch):
+        s.e = NodeExtRef(subg=s1, eref=s2.b)
+    # Nodes of a frozen subgraph of equal content are accepted:
+    s.e = NodeExtRef(subg=s1, eref=ref_subgraph('a').a)
+    # Checked against the subgraph referenced by the written record:
+    s.e.update(subg=s2, eref=s2.b)
+    assert s.e.eref.label == 'b'
+
 def test_typecheck_simple():
     class NodeA(Node):
         in_subgraphs=[MyHead]
