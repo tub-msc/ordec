@@ -246,6 +246,7 @@ class LayoutPoly(GenericPolyI, MixinClosedPolygon, MixinLayoutPinnable):
     """
     in_subgraphs = [Layout]
     wire_id = WIRE_DOMAIN | 7
+    arrayable = True
 
     layer = ExternalRef(Layer, of_subgraph=lambda c: c.root.ref_layers)
 

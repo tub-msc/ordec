@@ -221,6 +221,7 @@ class PolyVec2I(Node):
     """One vertex of a Vec2I polygonal chain or polygon."""
     in_subgraphs = [] # Consuming schema modules append their subgraph roots.
     wire_id = WIRE_DOMAIN | 2
+    arrayable = True
     ref    = LocalRef(GenericPolyI, optional=False)
     order   = Attr(int, optional=False) #: Order of the point in the polygonal chain
     pos     = ConstrainableAttr(Vec2I, factory=coerce_tuple(Vec2I, 2),
