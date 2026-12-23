@@ -10,6 +10,7 @@ import pytest
 
 from ordec.lib.ihp130 import SG13G2
 from ordec.layout.gds_in import GdsReaderException
+from ordec.layout.webdata import webdata
 from ordec.layout import gdsrecords
 from ordec.layout import *
 from ordec.core import *
@@ -695,6 +696,26 @@ def test_layoutinstance_subcursor():
     assert layout3.layout2_inst.layout1_inst.myrect.rect == \
         layout3.layout2_inst.loc_transform() * \
         layout2.layout1_inst.loc_transform() * layout1.myrect.rect
+
+def test_layoutinstancearray_single_row():
+    """cols=None or rows=None is one column or row for all consumers."""
+    layers = SG13G2().layers
+    sub = Layout(ref_layers=layers)
+    sub % LayoutRect(layer=layers.Metal1, rect=(0, 0, 100, 100))
+    sub = sub.freeze()
+    layout = Layout(ref_layers=layers)
+    layout % LayoutInstanceArray(ref=sub, pos=(0, 0), cols=3, vec_col=(200, 0))
+    layout % LayoutInstanceArray(ref=sub, pos=(0, 500), rows=2, vec_row=(0, 200))
+    layout = layout.freeze()
+    expected = {(0, 0), (200, 0), (400, 0), (0, 500), (0, 700)}
+
+    expanded = layout.thaw()
+    expand_instancearrays(expanded)
+    assert {tuple(i.pos) for i in expanded.all(LayoutInstance)} == expected
+    flat = layout.thaw()
+    flatten(flat)
+    assert {tuple(r.rect.southwest) for r in flat.all(LayoutRect)} == expected
+    assert len(webdata(layout)[1]['cells'][0]['instances']['cell']) == 5
 
 def test_layoutinstancearray_subcursor():
     """

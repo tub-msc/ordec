@@ -5,7 +5,7 @@ import os
 import numpy as np
 from public import public
 from ..core import *
-from .helpers import path_to_poly_vertices, check_ref_layers, _interior_point
+from .helpers import path_to_poly_vertices, check_ref_layers, array_offsets, _interior_point
 from .style import (default_style, user_style_path, read_customization,
     apply_customization, layer_name)
 
@@ -180,11 +180,9 @@ class WebdataBuilder:
             check_ref_layers(layout, inst)
             child = self.add_cell(inst.ref)
             a, b, c, d, tx, ty = td4_matrix(inst.loc_transform())
-            for col in range(inst.cols):
-                for row in range(inst.rows):
-                    off = col*inst.vec_col + row*inst.vec_row
-                    inst_cells.append(child)
-                    inst_matrices.append((a, b, c, d, tx + off.x, ty + off.y))
+            for off in array_offsets(inst):
+                inst_cells.append(child)
+                inst_matrices.append((a, b, c, d, tx + off.x, ty + off.y))
         inst_cells = np.array(inst_cells, dtype=np.int64)
         inst_matrices = np.array(inst_matrices, dtype=np.int64).reshape(-1, 6)
         # Extents of the instances, of those whose cell has any.
