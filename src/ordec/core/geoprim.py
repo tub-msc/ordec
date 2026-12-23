@@ -379,7 +379,7 @@ class TD4(tuple):
         """
         l = angle_end - angle_start
         #assert l > R(0)
-        d = D4.from_td4(self)
+        d = self.d4
         a = {
             D4.R0: R(0),
             D4.R90: R(0.25),
@@ -387,7 +387,7 @@ class TD4(tuple):
             D4.R270: R(0.75),
         }[d.unflip()]
 
-        if d.value.det() == 1:
+        if d.det() == 1:
             s = a + angle_start
             return s, s + l
         else:

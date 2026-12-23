@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2025 ORDeC contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import cmath
 from ordec.core import *
 import pytest
 
@@ -74,6 +75,19 @@ def test_TD4R():
     assert t2.d4 == R90
 
     assert t1 * t2 == TD4R(Vec2R(6, -4), MY90)
+
+def test_TD4R_arc():
+    def direction(angle):
+        return cmath.exp(2j * cmath.pi * float(angle))
+    for d4 in D4:
+        start, end = TD4R(d4=d4).arc(R('0.1'), R('0.3'))
+        assert end - start == R('0.2')
+        if d4.det() < 0:
+            start, end = end, start # The arc keeps its counterclockwise order.
+        for before, after in (R('0.1'), start), (R('0.3'), end):
+            v = direction(before)
+            v = d4 * Vec2R(v.real, v.imag)
+            assert cmath.isclose(complex(v.x, v.y), direction(after))
 
 def test_TD4I():
     assert TD4I() * TD4I() == TD4I()
