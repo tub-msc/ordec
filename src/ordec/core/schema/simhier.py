@@ -206,13 +206,14 @@ class SimHierarchy(SubgraphRoot):
 
             for scheminst in sch.all(SchemInstance):
                 inst = simhier % SimInstance(eref=scheminst, parent_inst=parent)
-                try:
-                    subsch = scheminst.symbol.cell.schematic
-                except AttributeError:
-                    add_sym(scheminst.symbol, inst)
+                cell = scheminst.symbol.cell
+                # Checked on the class, so that an AttributeError raised while
+                # generating the schematic is not mistaken for a missing one.
+                if hasattr(type(cell), 'schematic'):
+                    inst.schematic = cell.schematic
+                    add_sch(inst.schematic, inst)
                 else:
-                    inst.schematic = subsch
-                    add_sch(subsch, inst)
+                    add_sym(scheminst.symbol, inst)
 
         add_sch(schematic, None)
         return simhier
