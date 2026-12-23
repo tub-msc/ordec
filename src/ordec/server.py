@@ -1141,7 +1141,10 @@ class StaticHandler:
         # Unauthenticated: browsers navigating to a page get the OAuth
         # redirect; anything else (API fetch, websocket handshake) gets 401.
         if 'text/html' in request.headers.get('Accept', ''):
-            state = self.hub.new_state(next_url=request.path)
+            # Only the part that was checked against base_path: in
+            # //evil.example/user/..., the host is not part of url.path.
+            next_url = url._replace(scheme='', netloc='').geturl()
+            state = self.hub.new_state(next_url=next_url)
             return redirect_response(
                 self.hub.authorize_redirect_url(state),
                 extra_headers=[('Set-Cookie', self.hub.cookie_str(

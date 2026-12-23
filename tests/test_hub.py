@@ -208,6 +208,18 @@ def test_oauth_flow_and_token_handoff(hub_server):
     assert 'version' in json.loads(body)
 
 
+def test_oauth_next_url_stays_on_host(hub_server):
+    port, _, hub = hub_server
+    with socket.create_connection(('127.0.0.1', port), timeout=10) as s:
+        # Raw request, as http.client collapses the leading slashes.
+        s.sendall(b'GET //evil.example' + PREFIX.encode() + b' HTTP/1.1\r\n'
+            b'Host: localhost\r\nAccept: text/html\r\n\r\n')
+        response = http.client.HTTPResponse(s)
+        response.begin()
+        state = get_cookie_value(dict_headers(response), 'ordec-hub-state')
+    assert hub.check_state(state) == PREFIX
+
+
 def test_oauth_rejects_wrong_user(hub_server):
     port, _, _ = hub_server
     status, headers, _ = request(port, PREFIX, {'Accept': 'text/html'})
