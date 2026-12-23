@@ -1970,3 +1970,9 @@ def test_parse_error_structured_position():
     assert "unexpected end of input" in e.msg
     assert (e.lineno, e.offset) == (1, 10)
     assert e.text == "cell Foo:"
+
+    with pytest.raises(SyntaxError, match="unindent does not match") as excinfo:
+        ord_to_py("if a:\n    x = 1\n  y = 2")
+    e = excinfo.value
+    assert (e.lineno, e.offset) == (3, 3)
+    assert e.text == "  y = 2"

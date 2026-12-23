@@ -106,7 +106,9 @@ def test_structure_and_syntax_errors():
             path b
         """))
     assert dedented.symbols == []
-    assert dedented.diagnostics[0].code == "inconsistent-dedent"
+    [diagnostic] = dedented.diagnostics
+    assert diagnostic.message.startswith("unindent does not match")
+    assert diagnostic.range.start == AnalysisPosition(3, 5)
 
 
 def test_document_versions():
