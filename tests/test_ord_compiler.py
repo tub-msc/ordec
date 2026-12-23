@@ -576,6 +576,7 @@ def test_from_relative_nested():
     compare_asts(ord_string)
 
 def test_relative_import():
+    compare_asts("from . import *")
     ord_string = "from . import utils"
     compare_asts(ord_string)
 
