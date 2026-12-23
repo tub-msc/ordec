@@ -4,6 +4,7 @@
 import io
 import os
 import re
+import struct
 from pathlib import Path
 import importlib.resources
 import pytest
@@ -44,6 +45,22 @@ def test_gdsrecords_py():
             for name, start, end in structures:
                 assert gdsrecords.read_structure_py(data, start, end) \
                     == gdsrecords.read_structure(data, start, end)
+
+def test_gdsrecords_nonconforming():
+    """The C extension and the Python fallback agree on unusual records."""
+    def record(rt, dt, payload=b''):
+        return struct.pack('>HBB', 4 + len(payload), rt, dt) + payload
+    boundary = record(gdsrecords.BOUNDARY, 0) \
+        + record(gdsrecords.LAYER, 2, b'\0\1') + record(gdsrecords.DATATYPE, 2, b'\0\0')
+    for data in (
+        # ENDEL with payload:
+        record(gdsrecords.PATH, 0) + record(gdsrecords.ENDEL, 0, b'\0\0')
+            + record(gdsrecords.PATH, 0) + record(gdsrecords.ENDEL, 0),
+        # 20 int16 instead of 10 int32 coordinates:
+        boundary + record(gdsrecords.XY, 2, bytes(40)) + record(gdsrecords.ENDEL, 0),
+    ):
+        assert gdsrecords.read_structure(data, 0, len(data)) \
+            == gdsrecords.read_structure_py(data, 0, len(data))
 
 def test_gds_malformed(tmp_path):
     tech_layers = SG13G2().layers
