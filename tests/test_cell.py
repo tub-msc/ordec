@@ -122,6 +122,10 @@ def test_params_list_defaults():
         k = Parameter(int, default=2, hide_default=False)
         flag = Parameter(bool, default=True)
 
+    for x in (2.0, R(2), True): # no coercion to int
+        with pytest.raises(ParameterError, match="Expected type int"):
+            A(x=x)
+
     # A boolean parameter at its default is omitted from the canonical name,
     # while a non-default bool and non-bool defaults (m, k) are kept.
     assert repr(A(x=2)) == "A(x=2,m=1,k=2)"
