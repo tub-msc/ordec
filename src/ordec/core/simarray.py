@@ -253,6 +253,10 @@ class SimArray(tuple):
         return tuple.__new__(cls,
             (fields, data, pmap(index), tuple(offsets), offset))
 
+    def __getnewargs__(self):
+        """Arguments of __new__ for pickle and copy."""
+        return self.fields, bytes(self.data)
+
     def __hash__(self):
         """Hash based on fields and data length only.
 

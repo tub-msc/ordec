@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ORDeC contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
+import pickle
 import struct
 
 import cbor2
@@ -279,6 +281,12 @@ def build_sim_array():
 def blob_count(wire_bytes):
     # Raw structural peek; tags stay CBORTag objects without a hook.
     return len(cbor2.loads(wire_bytes)[0])
+
+def test_simarray_pickle_copy():
+    arr = build_sim_array()
+    for other in pickle.loads(pickle.dumps(arr)), copy.copy(arr), copy.deepcopy(arr):
+        assert other == arr
+        assert list(other.column('v(out)')) == [1.0, 2.0, 3.0]
 
 def test_simcolumn_roundtrip(ept):
     arr = build_sim_array()
