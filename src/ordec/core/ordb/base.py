@@ -115,6 +115,10 @@ def must_be_type(t):
     if not isinstance(t, type):
         raise TypeError(f"{t} is not type.")
 
+def coerce_float(val):
+    """Converts float subclasses such as np.float64 to plain float."""
+    return float(val) if isinstance(val, float) else val
+
 @public
 class Attr:
     """
@@ -124,6 +128,7 @@ class Attr:
         type: Defines the type of attribute values.
         default: Default attribute value.
         factory: Function applied to each value before assignment to attribute.
+            For type float, the default is a conversion to plain float.
         typecheck_custom: If this argument is not provided, type checking
             is performed through isinstance(val, type). If it is provided,
             typecheck_custom is called with val instead of the default
@@ -142,6 +147,12 @@ class Attr:
             must_be_type(type)
             self.typecheck = lambda val: isinstance(val, type)
         self._default_typecheck = typecheck_custom is None
+
+        # np.float64 is a subclass of float and passes the type check, but the
+        # wire format encodes only plain float. Convert it here, so that the
+        # value does not cause an error later on, when the view is encoded.
+        if type is float and factory is None:
+            factory = coerce_float
 
         self.type = type
         self.default = default

@@ -7,7 +7,7 @@ import pytest
 
 from ordec.core.ordb import SubgraphRoot
 from ordec.core.simarray import SimColumn
-from ordec.core.schema import Markdown, PlotGroup, Report
+from ordec.core.schema import Markdown, PlotGroup, Report, Score
 
 
 def test_report_is_ordb_subgraph_root():
@@ -24,6 +24,11 @@ def test_report_is_ordb_subgraph_root():
     assert isinstance(frozen, SubgraphRoot)
     assert frozen.mutable is False
     assert frozen.webdata_static() == report.webdata_static()
+
+
+def test_float_attr_numpy():
+    score = Report() % Score(label="gain", value=np.float64(1.5), eligible=True)
+    assert type(score.value) is float
 
 
 def test_plot2d_webdata():
