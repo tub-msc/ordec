@@ -325,6 +325,23 @@ def test_activity_reporting(hub_server, fake_hub):
     assert len(fake_hub.activity_posts) == posts_before + 1
 
 
+def test_activity_reporting_dropped_connection(fake_hub):
+    """A hub that closes the connection must not end the reporter thread."""
+    hub = make_hub(fake_hub)
+    with socket.create_server(('127.0.0.1', 0)) as s:
+        hub.activity_url = f'http://127.0.0.1:{s.getsockname()[1]}/'
+        def drop():
+            conn, _ = s.accept()
+            conn.recv(65536)
+            conn.close()
+        t = threading.Thread(target=drop, daemon=True)
+        t.start()
+        hub.touch_activity()
+        hub.report_activity() # does not raise
+        t.join()
+    assert hub._reported_activity < hub._last_activity
+
+
 def test_pending_login_survives_unauthenticated_flood(hub_server):
     port, _, _ = hub_server
     # A login starts, i.e. a state is issued and cookied in the browser:

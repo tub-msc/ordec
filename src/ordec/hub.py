@@ -33,10 +33,10 @@ import hmac
 import secrets
 import threading
 from datetime import datetime, timezone
+from http.client import HTTPException
 from http.cookies import SimpleCookie
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
-from urllib.error import URLError, HTTPError
 
 STATE_TTL = 600  # seconds a pending OAuth state stays valid
 # Bounds the in-memory session store. It only grows through logins that the hub
@@ -50,6 +50,11 @@ def url_path_join(*parts):
     stripped = [p.strip('/') for p in parts]
     joined = '/'.join(p for p in stripped if p)
     return '/' + joined if joined else '/'
+
+
+# urlopen raises URLError (an OSError) for failed connections only. Errors while
+# reading the response, e.g. RemoteDisconnected or TimeoutError, are not wrapped.
+REQUEST_ERRORS = (OSError, HTTPException)
 
 
 class HubAuthError(Exception):
@@ -235,7 +240,7 @@ class HubIntegration:
         try:
             with urlopen(req, timeout=10) as resp:
                 access_token = json.loads(resp.read())['access_token']
-        except (URLError, HTTPError, KeyError, ValueError) as e:
+        except (*REQUEST_ERRORS, KeyError, ValueError) as e:
             raise HubAuthError(f"OAuth code exchange failed: {e}") from e
 
         req = Request(self.api_url + '/user')
@@ -243,7 +248,7 @@ class HubIntegration:
         try:
             with urlopen(req, timeout=10) as resp:
                 username = json.loads(resp.read())['name']
-        except (URLError, HTTPError, KeyError, ValueError) as e:
+        except (*REQUEST_ERRORS, KeyError, ValueError) as e:
             raise HubAuthError(f"hub user lookup failed: {e}") from e
 
         # Single-user gate, and it deliberately refuses hub admins as well. Do
@@ -327,7 +332,7 @@ class HubIntegration:
         try:
             with urlopen(req, timeout=10):
                 pass
-        except (URLError, HTTPError) as e:
+        except REQUEST_ERRORS as e:
             # Non-fatal: the hub may be briefly unreachable; the next
             # interval retries. Worst case the idle culler acts on proxy
             # activity alone.
