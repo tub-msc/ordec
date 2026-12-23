@@ -245,6 +245,7 @@ def test_subgraph_table():
 
     assert normalize_ids(table) == normalize_ids(ref_table)
 
+    assert MutableSubgraph().tables().startswith("Subgraph NoneType")
 
 def test_root_cursor_rollback():
     """The cached root cursor does not outlive a rollback of its node."""

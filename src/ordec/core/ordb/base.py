@@ -1621,6 +1621,8 @@ class Subgraph(SubgraphQueryMixin, _ordb.SubgraphBase):
         return self
 
     def iter_tables(self):
+        if self.count() == 0:
+            return
         it = iter(self.node_dict('pretty').items())
         nid, node = next(it)
         cur_nodes = [(nid, node)]
