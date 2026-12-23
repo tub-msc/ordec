@@ -416,8 +416,8 @@ class MetaCell(ABCMeta):
                 return cls.instances[params]
             else:
                 obj = cls.__new__(cls, params)
-                cls.instances[params] = obj
                 cls.__init__(obj, params)
+                cls.instances[params] = obj
                 return obj
 
 @public

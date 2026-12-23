@@ -105,6 +105,16 @@ def test_param_inst():
     with pytest.raises(ParameterError, match="has no parameter"):
         A(l=1, w=1, x=123)
 
+def test_failed_init_not_cached():
+    class MyCell(Cell):
+        def __init__(self, params):
+            super().__init__(params)
+            raise ParameterError
+
+    for _ in range(2):
+        with pytest.raises(ParameterError):
+            MyCell()
+
 def test_params_list_defaults():
     class A(Cell):
         x = Parameter(int)
