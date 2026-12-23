@@ -610,7 +610,7 @@ class ConnectionHandler:
                     self.purge_modules()
                     try:
                         exec(code, conn_globals, conn_globals)
-                    except Exception as e:
+                    except (Exception, SystemExit) as e:
                         exc = e
         elif source_type == 'python':
             with self.import_lock.write():
@@ -618,7 +618,7 @@ class ConnectionHandler:
                 try:
                     code = compile(source_data, filename, 'exec')
                     exec(code, conn_globals, conn_globals)
-                except Exception as e:
+                except (Exception, SystemExit) as e:
                     exc = e
         else:
             raise NotImplementedError(f'source_type {source_type} not implemented')
@@ -632,7 +632,7 @@ class ConnectionHandler:
                 try:
                     exec(compile(check_src, '<lesson-check>', 'exec'),
                         conn_globals, conn_globals)
-                except Exception as e:
+                except (Exception, SystemExit) as e:
                     exc = e
         return conn_globals, exc
 
@@ -661,7 +661,7 @@ class ConnectionHandler:
             with ImportTracker() as tracker:
                 try:
                     module = importlib.import_module(localmodule)
-                except Exception as e:
+                except (Exception, SystemExit) as e:
                     exc = e
                     conn_globals = {}
                 else:
@@ -737,6 +737,12 @@ class ConnectionHandler:
         
         # Stays empty if the build failed.
         viewnamer = ViewNamer()
+        if not exc:
+            try:
+                # Runs user code such as Cell.discoverable_instances().
+                views = discover_views(conn_globals, viewnamer)
+            except (Exception, SystemExit) as e:
+                exc = e
         if exc:
             websocket.send(ws_encode({
                 'msg': 'exception',
@@ -751,7 +757,7 @@ class ConnectionHandler:
                 config = {}
             websocket.send(ws_encode({
                 'msg': 'viewlist',
-                'views': discover_views(conn_globals, viewnamer),
+                'views': views,
                 'config': config,
             }))
 

@@ -11,6 +11,7 @@ import queue
 import socket
 import threading
 import pytest
+from textwrap import dedent
 from websockets.sync.client import connect
 
 from ordec import server
@@ -266,6 +267,25 @@ def test_build_exception_structured(proto_server):
         assert frame['lineno'] == 2
         assert frame['line'] == 'y = 1/0'
         assert exc['text'].startswith('Traceback')
+    finally:
+        c.close()
+
+@pytest.mark.parametrize('src,etype', [
+    ("raise SystemExit(1)\n", 'SystemExit'),
+    (dedent("""\
+        from ordec.core import Cell
+        class MyCell(Cell):
+            @classmethod
+            def discoverable_instances(cls):
+                raise ValueError
+        """), 'ValueError'),
+])
+def test_build_exception_kinds(proto_server, src, etype):
+    """sys.exit() and errors while listing the views are reported, too."""
+    url, key = proto_server
+    c = Client(url, key, src=src, expect_exception=True)
+    try:
+        assert c.exception['etype'] == etype
     finally:
         c.close()
 
