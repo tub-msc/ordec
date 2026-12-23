@@ -44,6 +44,16 @@ def test_pycache_roundtrip(tmp_path, monkeypatch):
     assert len(transpiles) == 2
     assert len(list((tmp_path / "__pycache__").iterdir())) == 1
 
+def test_source_encoding(tmp_path, monkeypatch):
+    """Line breaks, BOM and coding lines are handled as for .py files."""
+    (tmp_path / "ord_enc_demo1.ord").write_bytes(
+        b'\xef\xbb\xbfX = """a\r\nb"""\r\n')
+    (tmp_path / "ord_enc_demo2.ord").write_bytes(
+        b'# -*- coding: latin-1 -*-\nX = "\xe4"\n')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert import_fresh("ord_enc_demo1").X == "a\nb"
+    assert import_fresh("ord_enc_demo2").X == "\u00e4"
+
 def test_init_ord_package(tmp_path, monkeypatch):
     """A directory with __init__.ord is a regular package."""
     pkg = tmp_path / "ord_pkg_demo"

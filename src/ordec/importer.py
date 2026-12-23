@@ -40,7 +40,9 @@ from importlib.machinery import (
     FileFinder, ExtensionFileLoader, SourceFileLoader, SourcelessFileLoader,
     EXTENSION_SUFFIXES, SOURCE_SUFFIXES, BYTECODE_SUFFIXES,
 )
-from importlib.util import cache_from_source, source_hash, MAGIC_NUMBER
+from importlib.util import (
+    cache_from_source, decode_source, source_hash, MAGIC_NUMBER,
+)
 from .language import ord_to_code, prepare_ord_globals
 from . import ord as _ord_pkg
 
@@ -60,7 +62,7 @@ _version_header = struct.pack('<H', len(_version_bytes)) + _version_bytes
 
 class OrdFileLoader(FileLoader):
     def get_source(self, fullname):
-        return self.get_data(self.path).decode('utf-8')
+        return decode_source(self.get_data(self.path))
 
     def _cached_code(self, fullname):
         """Return (code, py_source), served from __pycache__ when valid."""
@@ -76,7 +78,7 @@ class OrdFileLoader(FileLoader):
                 return code, py_source
         except (OSError, ValueError, EOFError, TypeError):
             pass  # missing or corrupt cache file
-        code, py_source = ord_to_code(source.decode('utf-8'), self.path)
+        code, py_source = ord_to_code(decode_source(source), self.path)
         if not sys.dont_write_bytecode:
             try:
                 os.makedirs(os.path.dirname(cache_path), exist_ok=True)
