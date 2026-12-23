@@ -426,8 +426,13 @@ def test_assign_stmt():
     compare_asts(ord_string)
 
 def test_annotated_assign():
-    ord_string = "x: int = 10"
-    compare_asts(ord_string)
+    for ord_string in (
+        "x: int = 10",
+        "x: tuple = 1, 2",
+        "x: tuple = *a, b",
+        "def f():\n    x: int = yield",
+    ):
+        compare_asts(ord_string)
 
 def test_param_read_context():
     # Parameters are write-only at runtime, but reading one must compile.
