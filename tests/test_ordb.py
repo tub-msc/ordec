@@ -259,6 +259,12 @@ def test_root_cursor_rollback():
         u.add_single(Schematic.Tuple(), 0)
     assert isinstance(sg.root_cursor, Schematic)
 
+def test_short_tuple():
+    """A NodeTuple with missing items raises instead of crashing."""
+    short = tuple.__new__(Pin.Tuple, (None,))
+    with pytest.raises(IndexError):
+        short.set(pintype=PinType.In)
+
 def test_subgraph_matches():
     ref = MutableSubgraph.load({
         0: Symbol.Tuple(outline=None),
