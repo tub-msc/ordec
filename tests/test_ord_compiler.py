@@ -429,6 +429,11 @@ def test_annotated_assign():
     ord_string = "x: int = 10"
     compare_asts(ord_string)
 
+def test_param_read_context():
+    # Parameters are write-only at runtime, but reading one must compile.
+    for ord_string in "x = .$l", "x = a.$l", ".$l = 1":
+        compile(ord_to_py(ord_string), "<string>", "exec")
+
 def test_aug_assign():
     ord_string = "x += 1"
     compare_asts(ord_string)
