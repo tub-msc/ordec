@@ -9,7 +9,7 @@ from ordec.core.schema import (
     DrcReport, DrcCategory, DrcCell, DrcItem, DrcBox, DrcEdge, DrcEdgePair,
     DrcPoly, DrcPath, DrcText, DrcValue, PolyVec2I
 )
-from ordec.layout.klayout import parse_rdb
+from ordec.layout.klayout import parse_rdb, parse_rdb_value
 
 
 @viewgen_noctx
@@ -359,6 +359,22 @@ def test_parse_polygon_with_holes_keeps_the_outer_ring_and_the_report():
     vertices = polys[0].vertices()
     assert len(vertices) == 4
     assert max(v.x for v in vertices) == 1000
+
+
+@pytest.mark.parametrize('value,expected', [
+    # Values as written by KLayout:
+    ("text: M1.a", "M1.a"),
+    ("text: $x", "$x"),
+    (r"text: 'it\'s'", "it's"),
+    (r"text: 'back\\slash'", "back\\slash"),
+    (r"text: 'nl\nx'", "nl\nx"),
+    (r"text: '\303\274'", "\u00fc"),
+    ("text: ''", ""),
+    ("float: -inf", "-inf"),
+    ("float: nan", "nan"),
+])
+def test_parse_rdb_value(value, expected):
+    assert parse_rdb_value(value) == ('', 'value', expected)
 
 
 # Hierarchical RDB parsing

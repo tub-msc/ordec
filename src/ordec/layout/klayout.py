@@ -38,10 +38,22 @@ def run(script, cwd, capture=None, **kwargs):
 
 
 def unquote(tok) -> str:
+    """
+    Value of a WORD or QUOTED_STRING token. In quoted strings, KLayout writes
+    the bytes of non-ASCII and control characters as octal escapes.
+    """
     s = str(tok)
-    if s.startswith("'") and s.endswith("'"):
-        return s[1:-1]
-    return s
+    if not s.startswith("'"):
+        return s
+
+    def unescape(m):
+        esc = m[1]
+        if esc[0] in b'01234567':
+            return bytes([int(esc, 8) & 0xff])
+        return {b'n': b'\n', b'r': b'\r', b't': b'\t'}.get(esc, esc)
+
+    return re.sub(rb'\\([0-7]{1,3}|.)', unescape, s[1:-1].encode('utf8'),
+        flags=re.DOTALL).decode('utf8', errors='replace')
 
 
 class RdbValueTransformer(Transformer):
