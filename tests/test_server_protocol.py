@@ -49,6 +49,14 @@ def with_progress():
 def failing():
     raise ValueError("boom")
 
+class Unencodable(Report):
+    def webdata(self, viewnamer):
+        return 'report', object()
+
+@viewgen_noctx
+def unencodable():
+    return Unencodable()
+
 @viewgen_noctx
 def layers():
     layers = LayerStack()
@@ -323,6 +331,10 @@ def test_view_exception_structured(proto_server):
         assert exc['message'] == 'boom'
         assert any(f['filename'] == '<webeditor>' and f['name'] == 'failing'
             for f in exc['frames'])
+        # Data that cannot be sent is an error, too:
+        c.getview('unencodable()', req=61)
+        _, terminal = c.recv_until_terminal(61)
+        assert 'cannot serialize' in terminal['exception']['message']
     finally:
         c.close()
 

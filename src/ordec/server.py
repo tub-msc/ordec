@@ -803,7 +803,13 @@ class ConnectionHandler:
                     result = {'msg': 'view', 'view': view_name,
                         'exception': message_exception(
                             'internal error during view generation')}
-                send_msg(dict(result, req=req))
+                try:
+                    send_msg(dict(result, req=req))
+                except Exception as e:
+                    # The view's webdata cannot be encoded. Without a terminal
+                    # message, the client would wait forever.
+                    send_msg({'msg': 'view', 'view': view_name, 'req': req,
+                        'exception': format_user_exception(e)})
 
             with jobs_lock:
                 jobs[req] = None
