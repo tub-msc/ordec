@@ -19,8 +19,8 @@ lines; consumers expecting Python source must use __ord_py_source__ instead.
 
 Compiled modules are cached under __pycache__ (e.g. demo.cpython-313
 .opt-ord.pyc; the fixed "ord" tag keeps the file distinct from the cache of
-a shadowing demo.py). The PEP-552-inspired header encodes everything cache
-validity depends on: interpreter (magic number), source content (hash, as
+a shadowing demo.py; it is "ord1" for python -O and "ord2" for -OO). The
+PEP-552-inspired header encodes everything cache validity depends on: interpreter (magic number), source content (hash, as
 in hash-based pycs), transpiler state (newest mtime of the ordec.ord
 sources, catching transpiler edits in development installs) and the ordec
 version (kept explicit because reproducible-build installers normalize
@@ -69,7 +69,9 @@ class OrdFileLoader(FileLoader):
         source = self.get_data(self.path)
         header = (MAGIC_NUMBER + source_hash(source)
             + struct.pack('<Q', _transpiler_mtime_ns) + _version_header)
-        cache_path = cache_from_source(self.path, optimization='ord')
+        # The code depends on the optimization level of the interpreter (-O).
+        cache_path = cache_from_source(self.path,
+            optimization=f"ord{sys.flags.optimize or ''}")
         try:
             with open(cache_path, 'rb') as f:
                 data = f.read()

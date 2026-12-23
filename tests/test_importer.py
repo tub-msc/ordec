@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ORDeC contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+import subprocess
 import sys
 import struct
 import importlib
@@ -43,6 +45,16 @@ def test_pycache_roundtrip(tmp_path, monkeypatch):
     assert import_fresh("ord_cache_demo").MARKER == "b"
     assert len(transpiles) == 2
     assert len(list((tmp_path / "__pycache__").iterdir())) == 1
+
+def test_cache_per_optimization_level(tmp_path):
+    """python -O does not leave a cache without asserts to other levels."""
+    (tmp_path / "ord_opt_demo.ord").write_text('print(__debug__)\n')
+    env = os.environ | {'PYTHONPATH': os.pathsep.join([str(tmp_path), *sys.path])}
+    env.pop('PYTHONDONTWRITEBYTECODE', None)
+    for flags, debug in (['-O'], 'False'), ([], 'True'):
+        out = subprocess.check_output([sys.executable, *flags, '-c',
+            'import ordec.importer, ord_opt_demo'], env=env, text=True)
+        assert out.strip() == debug
 
 def test_source_encoding(tmp_path, monkeypatch):
     """Line breaks, BOM and coding lines are handled as for .py files."""
