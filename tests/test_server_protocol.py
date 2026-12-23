@@ -9,6 +9,7 @@ cancellation (no browser; raw websockets.sync client against the server).
 import cbor2
 import queue
 import socket
+import sys
 import threading
 import pytest
 from textwrap import dedent
@@ -296,6 +297,16 @@ def test_build_exception_kinds(proto_server, src, etype):
         assert c.exception['etype'] == etype
     finally:
         c.close()
+
+def test_modified_during_import(tmp_path, monkeypatch):
+    """A file saved while it is imported counts as modified since."""
+    src = tmp_path / "saved_during_import.py"
+    src.write_text("open(__file__, 'a').write('# saved')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    handler = server.ConnectionHandler(server.ServerKey(), sys.modules)
+    _, watch_files, exc = handler.build_localmodule("saved_during_import")
+    assert exc is None
+    assert watch_files[str(src)] != server.file_snapshot(src)
 
 def test_build_syntax_error_pos(proto_server):
     """Syntax errors (Python and ORD alike) carry a structured position

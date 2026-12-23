@@ -330,6 +330,14 @@ class RWLock:
         """Returns a context manager for acquiring a write lock"""
         return self._WriteContext(self)
 
+def file_snapshot(path):
+    """(mtime_ns, size) of a file to detect modifications, None if it is gone."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
 class ImportTracker:
     """
     Context manager that tracks all file paths accessed during imports.
@@ -338,13 +346,16 @@ class ImportTracker:
     Even if an import fails (e.g., SyntaxError), all files that were
     located before the failure are recorded. This would not be possible by
     inspecting sys.modules alone.
+
+    files maps each file, in first-seen order, to its file_snapshot from
+    before the file was read.
     """
 
     def __init__(self):
-        self.files = []
+        self.files = {}
 
     def __enter__(self):
-        self.files = []
+        self.files = {}
         sys.meta_path.insert(0, self)
         return self
 
@@ -366,7 +377,7 @@ class ImportTracker:
                 # .ord loader uses the standard FileFinder machinery.
                 origin = getattr(spec, "origin", None)
                 if isinstance(origin, str) and os.path.isfile(origin):
-                    self.files.append(origin)
+                    self.files.setdefault(origin, file_snapshot(origin))
                 return spec
         return None
 
@@ -668,21 +679,11 @@ class ConnectionHandler:
                     conn_globals = module.__dict__
 
             # Use tracked files - includes all files found even if import failed.
-            # Keep first-seen order, drop duplicates. Each file maps to a
-            # (mtime_ns, size) snapshot taken right after the import (None if
-            # it is already gone again): the inotify watches are installed
-            # later, in the connection's watch thread, and modifications in
-            # between produce no events, so background_inotify compares
-            # against this snapshot to catch that window.
-            watch_files = {}
-            for f in dict.fromkeys(tracker.files):
-                try:
-                    st = os.stat(f)
-                except OSError:
-                    watch_files[f] = None
-                else:
-                    watch_files[f] = (st.st_mtime_ns, st.st_size)
-            return conn_globals, watch_files, exc
+            # The inotify watches are installed later, in the connection's
+            # watch thread. Modifications since the import read the files
+            # produce no events, so background_inotify compares against the
+            # snapshots of the tracker to catch them.
+            return conn_globals, tracker.files, exc
 
     def handle_connection(self, websocket):
         remote = f"{websocket.remote_address[0]}:{websocket.remote_address[1]}"
@@ -905,20 +906,13 @@ def background_inotify(watch_files, pipe_inotify_abort_r, websocket, websocket_l
 
         # Modifications between the import reading a file and add_watch above
         # produce no inotify events. Detect them by comparing against the
-        # post-import snapshot and treat them like a change event, so the
-        # client rebuilds instead of showing the stale build. The watches
-        # stay active either way, for the case that the client does not
-        # reconnect (auto-refresh disabled).
+        # snapshot from before the import and treat them like a change event,
+        # so the client rebuilds instead of showing the stale build. The
+        # watches stay active either way, for the case that the client does
+        # not reconnect (auto-refresh disabled).
         if not stale:
-            for f, snapshot in watch_files.items():
-                try:
-                    st = os.stat(f)
-                except OSError:
-                    stale = True
-                    break
-                if (st.st_mtime_ns, st.st_size) != snapshot:
-                    stale = True
-                    break
+            stale = any(snapshot is None or file_snapshot(f) != snapshot
+                for f, snapshot in watch_files.items())
         if stale:
             with websocket_lock:
                 try:
