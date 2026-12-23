@@ -426,8 +426,18 @@ def test_assign_stmt():
     compare_asts(ord_string)
 
 def test_annotated_assign():
-    ord_string = "x: int = 10"
-    compare_asts(ord_string)
+    for ord_string in (
+        "x: int = 10",
+        "x: tuple = 1, 2",
+        "x: tuple = *a, b",
+        "def f():\n    x: int = yield",
+    ):
+        compare_asts(ord_string)
+
+def test_param_read_context():
+    # Parameters are write-only at runtime, but reading one must compile.
+    for ord_string in "x = .$l", "x = a.$l", ".$l = 1":
+        compile(ord_to_py(ord_string), "<string>", "exec")
 
 def test_aug_assign():
     ord_string = "x += 1"
@@ -566,6 +576,7 @@ def test_from_relative_nested():
     compare_asts(ord_string)
 
 def test_relative_import():
+    compare_asts("from . import *")
     ord_string = "from . import utils"
     compare_asts(ord_string)
 
@@ -1959,3 +1970,9 @@ def test_parse_error_structured_position():
     assert "unexpected end of input" in e.msg
     assert (e.lineno, e.offset) == (1, 10)
     assert e.text == "cell Foo:"
+
+    with pytest.raises(SyntaxError, match="unindent does not match") as excinfo:
+        ord_to_py("if a:\n    x = 1\n  y = 2")
+    e = excinfo.value
+    assert (e.lineno, e.offset) == (3, 3)
+    assert e.text == "  y = 2"

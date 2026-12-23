@@ -357,21 +357,16 @@ class OrdTransformer(PythonTransformer):
     def getparam(self, nodes):
         """ get/set param (.$l = 100n) """
         if len(nodes) == 2:
-            # assignment
+            # parameter of the given node (x.$l)
             target = nodes[0]
             attr = nodes[1]
-            ctx = ast.Load()
         else:
-            # only dotted access
+            # parameter of the context root (.$l)
             attr = nodes[0]
-            ctx = ast.Store()
             target = ast.Call(self.ast_ord_context("root"), args=[], keywords=[])
-        return self.ast_attribute(
-            self.ast_attribute(
-                target,
-                "params"
-            ), attr, ctx=ctx
-        )
+        # Assignment targets get their Store context from _set_ctx.
+        return self.ast_attribute(self.ast_attribute(target, "params"), attr,
+            ctx=ast.Load())
 
     @v_args(meta=True)
     def net_stmt(self, meta, nodes):

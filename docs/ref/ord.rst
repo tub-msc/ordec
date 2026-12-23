@@ -419,7 +419,8 @@ Like Python itself, ORDeC caches compiled ``.ord`` modules in ``__pycache__``
 directories next to the source, so the ORD-to-Python transpilation runs only
 once per source change. Cache files are named like
 ``demo.cpython-313.opt-ord.pyc`` (the ``ord`` tag keeps them distinct from
-the cache of a shadowing ``demo.py``) and start with a header encoding
+the cache of a shadowing ``demo.py``; it is ``ord1`` with ``python -O`` and
+``ord2`` with ``-OO``) and start with a header encoding
 everything their validity depends on: the interpreter version, a hash of the
 ``.ord`` source (content-based, not mtime-based), the modification time of
 the transpiler sources (so that editing the transpiler in a development

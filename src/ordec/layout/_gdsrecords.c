@@ -198,7 +198,7 @@ static PyObject *read_structure(PyObject *self, PyObject *args) {
     while (pos < end) {
         // First pass over the element's records: find its ENDEL and note
         // what is needed to recognize a quad.
-        Py_ssize_t elem_start = pos;
+        Py_ssize_t elem_start = pos, endel_len = 0;
         const uint8_t *layer = NULL, *datatype = NULL, *xy = NULL;
         for (;;) {
             if (pos >= end) {
@@ -208,14 +208,16 @@ static PyObject *read_structure(PyObject *self, PyObject *args) {
             Py_ssize_t len = record_len(data, pos, end);
             if (len < 0)
                 goto fail;
-            uint8_t rt = data[pos + 2];
-            if (rt == ENDEL)
+            uint8_t rt = data[pos + 2], dt = data[pos + 3];
+            if (rt == ENDEL) {
+                endel_len = len;
                 break;
-            if (rt == LAYER && len == 6)
+            }
+            if (rt == LAYER && len == 6 && dt == DT_INT16)
                 layer = data + pos + 4;
-            else if (rt == DATATYPE && len == 6)
+            else if (rt == DATATYPE && len == 6 && dt == DT_INT16)
                 datatype = data + pos + 4;
-            else if (rt == XY && len == 44)
+            else if (rt == XY && len == 44 && dt == DT_INT32)
                 xy = data + pos + 4;
             pos += len;
         }
@@ -243,7 +245,7 @@ static PyObject *read_structure(PyObject *self, PyObject *args) {
             if (err)
                 goto fail;
         }
-        pos += 4; // ENDEL
+        pos += endel_len;
     }
     PyObject *quads_bytes = PyBytes_FromStringAndSize((const char *)quads, quads_len * 12 * sizeof(int32_t));
     if (!quads_bytes)

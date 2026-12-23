@@ -133,7 +133,7 @@ Local mode is not limited to a single file. ``.ord`` files are imported exactly 
 Two details to keep in mind:
 
 * If ``foo.py`` and ``foo.ord`` exist in the same directory, ``import foo`` picks ``foo.py``.
-* The ``.ord`` importer is activated by the ``ordec`` command. In a standalone Python script or a Jupyter notebook, activate it with ``import ordec.importer`` before importing ``.ord`` modules.
+* The ``.ord`` importer is activated by the ``ordec`` command. In a standalone Python script or a Jupyter notebook, activate it with ``import ordec.importer`` before importing ``.ord`` modules. ``python -m`` does not support ``.ord`` modules.
 
 Expert: the design as a Python project
 --------------------------------------

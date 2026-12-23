@@ -3,6 +3,7 @@
 
 from ordec.core import R
 from fractions import Fraction
+import pytest
 
 def test_str_to_rational():
     assert R("f'11223344/10657") == Fraction(11223344, 10657)
@@ -14,6 +15,8 @@ def test_str_to_rational():
     assert R("3e-5") == Fraction(3, 100000)
     assert R("123k") == Fraction(123000, 1)
     assert R("72p") == Fraction(72, 1000000000000)
+    with pytest.raises(ValueError):
+        R("")
 
 def test_rational_to_str():
     canonical_number_examples = [
@@ -36,6 +39,7 @@ def test_rational_to_str():
 
     for n in canonical_number_examples:
         assert str(R(n)) == n
+        assert eval(repr(R(n))) == R(n)
 
 def test_rational_compat_str():
     assert R("1.234").compat_str() == "1.234e0"

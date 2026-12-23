@@ -593,7 +593,7 @@ class PythonTransformer(Transformer):
         if isinstance(names_node, list):
             aliases = [ast.alias(name=name, asname=asname) for name, asname in names_node]
 
-        if not aliases and module is not None:
+        if not aliases:
             aliases = [ast.alias(name='*', asname=None)]
         return ast.ImportFrom(module=module, names=aliases, level=level)
 

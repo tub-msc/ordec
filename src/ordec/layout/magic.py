@@ -10,6 +10,7 @@ from importlib import resources
 from pathlib import Path
 
 from ..core import *
+from .helpers import array_offsets
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +93,8 @@ def parse_drc(filename, report: DrcReport, directory: Directory = None):
         for inst in layout.all(LayoutInstance):
             yield inst.ref, inst.loc_transform()
         for inst in layout.all(LayoutInstanceArray):
-            for col in range(inst.cols):
-                for row in range(inst.rows):
-                    yield inst.ref, (col*inst.vec_col).transl() * (row*inst.vec_row).transl() * inst.loc_transform()
+            for offset in array_offsets(inst):
+                yield inst.ref, offset.transl() * inst.loc_transform()
 
     category_by_name = {cat.name: cat for cat in report.all(DrcCategory)}
     # DrcCells are deduplicated across parse_drc calls, like categories.

@@ -245,6 +245,27 @@ def test_subgraph_table():
 
     assert normalize_ids(table) == normalize_ids(ref_table)
 
+    assert MutableSubgraph().tables().startswith("Subgraph NoneType")
+
+def test_root_cursor_rollback():
+    """The cached root cursor does not outlive a rollback of its node."""
+    sg = MutableSubgraph()
+    with pytest.raises(RuntimeError):
+        with sg.updater() as u:
+            u.add_single(Symbol.Tuple(), 0)
+            assert isinstance(sg.root_cursor, Symbol)
+            raise RuntimeError
+    assert sg.root_cursor is None
+    with sg.updater() as u:
+        u.add_single(Schematic.Tuple(), 0)
+    assert isinstance(sg.root_cursor, Schematic)
+
+def test_short_tuple():
+    """A NodeTuple with missing items raises instead of crashing."""
+    short = tuple.__new__(Pin.Tuple, (None,))
+    with pytest.raises(IndexError):
+        short.set(pintype=PinType.In)
+
 def test_subgraph_matches():
     ref = MutableSubgraph.load({
         0: Symbol.Tuple(outline=None),

@@ -6,7 +6,7 @@ from lark.exceptions import VisitError
 from pathlib import Path
 import argparse
 import os
-from lark.indenter import PythonIndenter
+from lark.indenter import DedentError, PythonIndenter
 from .ord_transformer import OrdTransformer
 import ast
 
@@ -24,6 +24,15 @@ class PythonTokenAwareIndenter(PythonIndenter):
     FSTRING_START_types = {"FSTRING_DOUBLE_START", "FSTRING_SINGLE_START"}
     FSTRING_END_types = {"FSTRING_DOUBLE_END", "FSTRING_SINGLE_END"}
     FSTRING_EXPR_END_type = "_FSTRING_EXPR_END"
+
+    def handle_NL(self, token):
+        try:
+            yield from super().handle_NL(token)
+        except DedentError as e:
+            # Lark reports no position. The token ends with the indentation
+            # of the offending line.
+            e.line, e.column = token.end_line, token.end_column
+            raise
 
     def _process(self, stream):
         token = None
@@ -182,6 +191,11 @@ def parse_with_errors(parser, code):
     except UnexpectedCharacters as e:
         raise syntax_error(f"unexpected character {e.char!r}", code,
             e.line, e.column, end_column=e.column + 1) from None
+
+    except DedentError as e:
+        raise syntax_error(
+            "unindent does not match any outer indentation level", code,
+            e.line, e.column) from None
 
     # fallback
     except UnexpectedInput as e:

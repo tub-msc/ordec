@@ -32,7 +32,7 @@ path: "path:" "(" ring ")" attr*
 label: "label:" "(" QUOTED_STRING "," trans ")" attr*
 // Plain string value (not positioned).
 text: "text:" (QUOTED_STRING | WORD)
-number_value: ("float:" | "int:") NUMBER
+number_value: ("float:" | "int:") (NUMBER | NONFINITE)
 
 // Transformation as written by db::simple_trans::to_string: an optional
 // rotation/mirror code followed by a displacement.
@@ -44,9 +44,10 @@ point: NUMBER "," NUMBER
 ROTCODE: "r0" | "r90" | "r180" | "r270" | "m0" | "m45" | "m90" | "m135"
 ATTR: /[a-z]+=[^\s)]+/
 NUMBER: /[-+]?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?/
-QUOTED_STRING: "'" /[^']*/ "'"
+NONFINITE: /-?(inf|nan)/
+QUOTED_STRING: /'([^'\\]|\\.)*'/
 // Lower priority so the geometric keyword literals (e.g. "box:") and ROTCODE
 // win over WORD when both could match the same leading characters.
-WORD.-2: /[A-Za-z_][A-Za-z0-9_]*/
+WORD.-2: /[A-Za-z_.$][A-Za-z0-9_.$]*/
 
 %ignore /[\s]+/

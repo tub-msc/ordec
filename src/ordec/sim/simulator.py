@@ -48,11 +48,23 @@ def parse_signal_name(name):
         if ":" in inner:
             inst, port = inner.rsplit(":", 1)
             return (inst, port)
-        return (inner, "branch")
+        return (strip_type_prefix(inner), "branch")
     if name.startswith("@") and "[" in name:
         bracket = name.index("[")
         return (strip_type_prefix(name[1:bracket]), name[bracket+1:-1])
     return (name, None)
+
+
+def sweep_range(start: R, stop: R, step_count: int):
+    """
+    Start, stop and step of a DC sweep as strings for the ngspice .dc card.
+
+    ngspice adds up the step in floating point and ends the sweep once stop is
+    exceeded, which rounding errors can cause at the last point already. The
+    stop value is therefore placed half a step behind the last point.
+    """
+    step = (stop - start) / R(step_count - 1)
+    return start.compat_str(), f"{float(stop + step/2):.16e}", f"{float(step):.16e}"
 
 
 class Simulator:
@@ -312,15 +324,11 @@ class Simulator:
         if step_count < 2:
             raise ValueError("step_count must be >= 2")
         source_name = self.directory.existing_name_node(source)
-        vstart = R(vstart)
-        vstop = R(vstop)
-        vstep = (vstop - vstart) / R(step_count - 1)
         self.simhier.sim_type = SimType.DCSWEEP
         if save_params:
             self._save_all_params()
         self.netlister.add(
-            ".dc", source_name,
-            vstart.compat_str(), vstop.compat_str(), vstep.compat_str())
+            ".dc", source_name, *sweep_range(R(vstart), R(vstop), step_count))
         self._store_results(self._run())
 
     def temp_sweep(self, start, stop, step_count: int, save_params=False):
@@ -332,13 +340,9 @@ class Simulator:
         """
         if step_count < 2:
             raise ValueError("step_count must be >= 2")
-        start = R(start)
-        stop = R(stop)
-        step = (stop - start) / R(step_count - 1)
         self.simhier.sim_type = SimType.DCSWEEP
         if save_params:
             self._save_all_params()
         self.netlister.add(
-            ".dc", "temp",
-            start.compat_str(), stop.compat_str(), step.compat_str())
+            ".dc", "temp", *sweep_range(R(start), R(stop), step_count))
         self._store_results(self._run())

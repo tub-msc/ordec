@@ -19,8 +19,8 @@ lines; consumers expecting Python source must use __ord_py_source__ instead.
 
 Compiled modules are cached under __pycache__ (e.g. demo.cpython-313
 .opt-ord.pyc; the fixed "ord" tag keeps the file distinct from the cache of
-a shadowing demo.py). The PEP-552-inspired header encodes everything cache
-validity depends on: interpreter (magic number), source content (hash, as
+a shadowing demo.py; it is "ord1" for python -O and "ord2" for -OO). The
+PEP-552-inspired header encodes everything cache validity depends on: interpreter (magic number), source content (hash, as
 in hash-based pycs), transpiler state (newest mtime of the ordec.ord
 sources, catching transpiler edits in development installs) and the ordec
 version (kept explicit because reproducible-build installers normalize
@@ -40,7 +40,9 @@ from importlib.machinery import (
     FileFinder, ExtensionFileLoader, SourceFileLoader, SourcelessFileLoader,
     EXTENSION_SUFFIXES, SOURCE_SUFFIXES, BYTECODE_SUFFIXES,
 )
-from importlib.util import cache_from_source, source_hash, MAGIC_NUMBER
+from importlib.util import (
+    cache_from_source, decode_source, source_hash, MAGIC_NUMBER,
+)
 from .language import ord_to_code, prepare_ord_globals
 from . import ord as _ord_pkg
 
@@ -60,14 +62,16 @@ _version_header = struct.pack('<H', len(_version_bytes)) + _version_bytes
 
 class OrdFileLoader(FileLoader):
     def get_source(self, fullname):
-        return self.get_data(self.path).decode('utf-8')
+        return decode_source(self.get_data(self.path))
 
     def _cached_code(self, fullname):
         """Return (code, py_source), served from __pycache__ when valid."""
         source = self.get_data(self.path)
         header = (MAGIC_NUMBER + source_hash(source)
             + struct.pack('<Q', _transpiler_mtime_ns) + _version_header)
-        cache_path = cache_from_source(self.path, optimization='ord')
+        # The code depends on the optimization level of the interpreter (-O).
+        cache_path = cache_from_source(self.path,
+            optimization=f"ord{sys.flags.optimize or ''}")
         try:
             with open(cache_path, 'rb') as f:
                 data = f.read()
@@ -76,7 +80,7 @@ class OrdFileLoader(FileLoader):
                 return code, py_source
         except (OSError, ValueError, EOFError, TypeError):
             pass  # missing or corrupt cache file
-        code, py_source = ord_to_code(source.decode('utf-8'), self.path)
+        code, py_source = ord_to_code(decode_source(source), self.path)
         if not sys.dont_write_bytecode:
             try:
                 os.makedirs(os.path.dirname(cache_path), exist_ok=True)

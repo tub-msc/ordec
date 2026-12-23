@@ -53,6 +53,22 @@ def test_navigate_siminstances():
     assert siminst_I0_I2.parent_inst == siminst_I0
     assert siminst_I0_I2.full_path_list() == ['I0', 'sub2', 'I2']
 
+def test_from_schematic_viewgen_error():
+    """An AttributeError in a subcell's schematic is not hidden."""
+    class Broken(Cell):
+        @viewgen_noctx
+        def symbol(self):
+            return Symbol(cell=self, outline=Rect4R(0, 0, 1, 1))
+
+        @viewgen_noctx
+        def schematic(self):
+            return Schematic(cell=self).missing
+
+    s = Schematic()
+    s.inst = SchemInstance(Broken().symbol.portmap())
+    with pytest.raises(AttributeError, match="missing"):
+        SimHierarchy.from_schematic(s.freeze())
+
 def test_navigate_simnets_nets():
     """Test navigation to SimNets pointing to Nets."""
     simhier = my_simhier()

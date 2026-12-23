@@ -208,6 +208,18 @@ def test_oauth_flow_and_token_handoff(hub_server):
     assert 'version' in json.loads(body)
 
 
+def test_oauth_next_url_stays_on_host(hub_server):
+    port, _, hub = hub_server
+    with socket.create_connection(('127.0.0.1', port), timeout=10) as s:
+        # Raw request, as http.client collapses the leading slashes.
+        s.sendall(b'GET //evil.example' + PREFIX.encode() + b' HTTP/1.1\r\n'
+            b'Host: localhost\r\nAccept: text/html\r\n\r\n')
+        response = http.client.HTTPResponse(s)
+        response.begin()
+        state = get_cookie_value(dict_headers(response), 'ordec-hub-state')
+    assert hub.check_state(state) == PREFIX
+
+
 def test_oauth_rejects_wrong_user(hub_server):
     port, _, _ = hub_server
     status, headers, _ = request(port, PREFIX, {'Accept': 'text/html'})
@@ -311,6 +323,23 @@ def test_activity_reporting(hub_server, fake_hub):
     # Unchanged activity is not re-reported:
     hub.report_activity()
     assert len(fake_hub.activity_posts) == posts_before + 1
+
+
+def test_activity_reporting_dropped_connection(fake_hub):
+    """A hub that closes the connection must not end the reporter thread."""
+    hub = make_hub(fake_hub)
+    with socket.create_server(('127.0.0.1', 0)) as s:
+        hub.activity_url = f'http://127.0.0.1:{s.getsockname()[1]}/'
+        def drop():
+            conn, _ = s.accept()
+            conn.recv(65536)
+            conn.close()
+        t = threading.Thread(target=drop, daemon=True)
+        t.start()
+        hub.touch_activity()
+        hub.report_activity() # does not raise
+        t.join()
+    assert hub._reported_activity < hub._last_activity
 
 
 def test_pending_login_survives_unauthenticated_flood(hub_server):

@@ -45,7 +45,7 @@ class Rational(fractions.Fraction):
             if number.startswith("f'"):
                 num, den = number[2:].split("/", 1)
                 return super().__new__(cls, int(num), int(den))
-            elif number[-1] in cls.sisuffix_rev:
+            elif number and number[-1] in cls.sisuffix_rev:
                 number = number[:-1] + f"e{cls.sisuffix_rev[number[-1]]}"
         return super().__new__(cls, number, denominator)
 
@@ -63,7 +63,7 @@ class Rational(fractions.Fraction):
         return cls(num, den)
 
     def __repr__(self):
-        return f"R('{self}')"
+        return f"R({str(self)!r})"
 
     def decimal_fraction(self):
         den = self.denominator

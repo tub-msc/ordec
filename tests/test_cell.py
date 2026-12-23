@@ -105,12 +105,26 @@ def test_param_inst():
     with pytest.raises(ParameterError, match="has no parameter"):
         A(l=1, w=1, x=123)
 
+def test_failed_init_not_cached():
+    class MyCell(Cell):
+        def __init__(self, params):
+            super().__init__(params)
+            raise ParameterError
+
+    for _ in range(2):
+        with pytest.raises(ParameterError):
+            MyCell()
+
 def test_params_list_defaults():
     class A(Cell):
         x = Parameter(int)
         m = Parameter(int, default=1)
         k = Parameter(int, default=2, hide_default=False)
         flag = Parameter(bool, default=True)
+
+    for x in (2.0, R(2), True): # no coercion to int
+        with pytest.raises(ParameterError, match="Expected type int"):
+            A(x=x)
 
     # A boolean parameter at its default is omitted from the canonical name,
     # while a non-default bool and non-bool defaults (m, k) are kept.
@@ -277,7 +291,8 @@ def test_discoverable_instances_repr_roundtrip():
 
     checked = 0
     for cls in set(all_subclasses(Cell)):
-        if cls.__abstractmethods__:
+        # Skip cells that other tests left behind.
+        if cls.__abstractmethods__ or not cls.__module__.startswith('ordec.lib.'):
             continue
         for inst in cls.discoverable_instances():
             assert eval(repr(inst), {cls.__name__: cls}) is inst

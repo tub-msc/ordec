@@ -9,6 +9,7 @@ from ordec.schematic import Netlister, NgspiceOptions
 from ordec.core import R
 from .lib import sim as lib_test
 from ordec.core import *
+from ordec.lib import Gnd, Res, Vdc
 
 # Helper functions
 # ----------------
@@ -373,6 +374,49 @@ def test_op_save_params_nested():
     tb = lib_test.InvTb()
     h = tb.sim_op
     assert h.i_inv.pd.params['gm'].value.name == "@m.xi_inv.mpd[gm]"
+
+def test_dc_sweep_periodic_step():
+    """All points are simulated if the step is no finite decimal fraction."""
+    schematic = lib_test.ShuntTb().schematic
+    for start, stop, n in (0, 2, 4), (1, 0, 7), (0, 5, 5003):
+        h = SimHierarchy.from_schematic(schematic)
+        h.simulate().dc_sweep(schematic.vin, start, stop, n)
+        sweep = h.one(SimScale).column
+        assert len(sweep) == n
+        assert sweep[-1] == pytest.approx(stop, abs=1e-6)
+
+
+def test_nested_source_current():
+    """Voltage sources in subcircuits get a SimPin, like at the top level."""
+    class Sub(Cell):
+        @viewgen_noctx
+        def symbol(self):
+            s = Symbol(cell=self)
+            s.p = Pin(pintype=PinType.Inout, align=Orientation.North)
+            s.m = Pin(pintype=PinType.Inout, align=Orientation.South)
+            s.place_pins()
+            return s
+
+        @viewgen_noctx
+        def schematic(self):
+            s = Schematic(symbol=self.symbol, cell=self)
+            s.p = Net(pin=self.symbol.p)
+            s.m = Net(pin=self.symbol.m)
+            s.mid = Net()
+            s.vsense = SchemInstance(Vdc(dc=0).symbol.portmap(p=s.p, n=s.mid))
+            s.res = SchemInstance(Res(r=100).symbol.portmap(p=s.mid, n=s.m))
+            return s
+
+    schematic = Schematic()
+    schematic.vss = Net()
+    schematic.a = Net()
+    schematic.gnd = SchemInstance(Gnd().symbol.portmap(p=schematic.vss))
+    schematic.vin = SchemInstance(Vdc(dc=1).symbol.portmap(p=schematic.a, n=schematic.vss))
+    schematic.dut = SchemInstance(Sub().symbol.portmap(p=schematic.a, m=schematic.vss))
+    h = SimHierarchy.from_schematic(schematic.freeze())
+    h.simulate().op()
+    assert h.dut.vsense.p.current[0] == pytest.approx(0.01)
+
 
 def test_generic_mos_inv_dc_sweep():
     tb = lib_test.InvTb()

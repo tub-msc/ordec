@@ -340,7 +340,10 @@ ntuple_build(NType *nt, PyObject *base, PyObject *values)
         else if (PyErr_Occurred())
             goto fail;
         if (!v && base) {
-            item = Py_NewRef(PyTuple_GetItem(base, i));
+            item = PyTuple_GetItem(base, i);
+            if (!item)
+                goto fail;
+            Py_INCREF(item);
         } else {
             item = apply_factory(ai, v);
             if (!item)
@@ -426,9 +429,17 @@ ntuple_replace(NType *nt, PyObject *node, int index, PyObject *value)
         Py_DECREF(v);
         return NULL;
     }
-    for (int i = 0; i < nt->nattr; i++)
-        PyTuple_SetItem(t, i, i == index ? v
-            : Py_NewRef(PyTuple_GetItem(node, i)));
+    PyTuple_SetItem(t, index, v);
+    for (int i = 0; i < nt->nattr; i++) {
+        if (i == index)
+            continue;
+        PyObject *item = PyTuple_GetItem(node, i);
+        if (!item) {
+            Py_DECREF(t);
+            return NULL;
+        }
+        PyTuple_SetItem(t, i, Py_NewRef(item));
+    }
     return tuple_finish(tc, t);
 }
 

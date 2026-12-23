@@ -65,6 +65,10 @@ class Directory:
         the cursor they were registered through (Layout.Frozen etc.).
         """
         if subgraph.cell is None:
+            # Frozen subgraphs are compared by content, so an equal subgraph
+            # with another id might be registered already.
+            if subgraph in self.name_of_obj:
+                return self.name_of_obj[subgraph]
             return self.unique_name(f"__subgraph{id(subgraph.subgraph):x}", subgraph, None)
         else:
             key = subgraph.cell, subgraph.canonical_cls()

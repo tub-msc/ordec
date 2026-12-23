@@ -179,6 +179,15 @@ def check_ref_layers(dst: Layout, inst: LayoutInstance):
             f" differs from the parent's ref_layers ({dst.ref_layers!r})."
         )
 
+def array_offsets(inst: LayoutInstanceArray) -> list[Vec2I]:
+    """
+    Offsets of the array elements from the first one, column by column.
+    cols=None or rows=None stands for a single column or row.
+    """
+    cols = [Vec2I(0, 0)] if inst.cols is None else [i*inst.vec_col for i in range(inst.cols)]
+    rows = [Vec2I(0, 0)] if inst.rows is None else [i*inst.vec_row for i in range(inst.rows)]
+    return [col + row for col in cols for row in rows]
+
 def flatten_instance(sgu: SubgraphUpdater, dst: Layout, src: Layout, tran: TD4I, first_level: bool):
     # At the first level, src is dst and mutable. We need to process only the
     # LayoutInstances and LayoutInstanceArarys; flatten() removes them.
@@ -197,13 +206,9 @@ def flatten_instance(sgu: SubgraphUpdater, dst: Layout, src: Layout, tran: TD4I,
 
     for src_e in src.all(LayoutInstanceArray):
         check_ref_layers(dst, src_e)
-        for col in range(src_e.cols):
-            for row in range(src_e.rows):
-                sub_tran = tran \
-                    * (col*src_e.vec_col).transl() \
-                    * (row*src_e.vec_row).transl() \
-                    * src_e.loc_transform()
-                flatten_instance(sgu, dst, src_e.ref, sub_tran, False)
+        for offset in array_offsets(src_e):
+            sub_tran = tran * offset.transl() * src_e.loc_transform()
+            flatten_instance(sgu, dst, src_e.ref, sub_tran, False)
 
     if first_level:
         return
@@ -260,13 +265,12 @@ def expand_instancearrays(layout: Layout):
     equivalent LayoutInstances.
     """
     for ainst in layout.all(LayoutInstanceArray):
-        for col in range(ainst.cols):
-            for row in range(ainst.rows):
-                layout % LayoutInstance(
-                    pos=ainst.pos + row*ainst.vec_row + col*ainst.vec_col,
-                    orient=ainst.orient,
-                    ref=ainst.ref,
-                )
+        for offset in array_offsets(ainst):
+            layout % LayoutInstance(
+                pos=ainst.pos + offset,
+                orient=ainst.orient,
+                ref=ainst.ref,
+            )
         ainst.remove()
 
 

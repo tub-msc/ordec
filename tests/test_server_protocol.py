@@ -9,8 +9,10 @@ cancellation (no browser; raw websockets.sync client against the server).
 import cbor2
 import queue
 import socket
+import sys
 import threading
 import pytest
+from textwrap import dedent
 from websockets.sync.client import connect
 
 from ordec import server
@@ -47,6 +49,14 @@ def with_progress():
 @viewgen_noctx
 def failing():
     raise ValueError("boom")
+
+class Unencodable(Report):
+    def webdata(self, viewnamer):
+        return 'report', object()
+
+@viewgen_noctx
+def unencodable():
+    return Unencodable()
 
 @viewgen_noctx
 def layers():
@@ -269,6 +279,35 @@ def test_build_exception_structured(proto_server):
     finally:
         c.close()
 
+@pytest.mark.parametrize('src,etype', [
+    ("raise SystemExit(1)\n", 'SystemExit'),
+    (dedent("""\
+        from ordec.core import Cell
+        class MyCell(Cell):
+            @classmethod
+            def discoverable_instances(cls):
+                raise ValueError
+        """), 'ValueError'),
+])
+def test_build_exception_kinds(proto_server, src, etype):
+    """sys.exit() and errors while listing the views are reported, too."""
+    url, key = proto_server
+    c = Client(url, key, src=src, expect_exception=True)
+    try:
+        assert c.exception['etype'] == etype
+    finally:
+        c.close()
+
+def test_modified_during_import(tmp_path, monkeypatch):
+    """A file saved while it is imported counts as modified since."""
+    src = tmp_path / "saved_during_import.py"
+    src.write_text("open(__file__, 'a').write('# saved')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    handler = server.ConnectionHandler(server.ServerKey(), sys.modules)
+    _, watch_files, exc = handler.build_localmodule("saved_during_import")
+    assert exc is None
+    assert watch_files[str(src)] != server.file_snapshot(src)
+
 def test_build_syntax_error_pos(proto_server):
     """Syntax errors (Python and ORD alike) carry a structured position
     so the frontend can annotate the editor."""
@@ -303,6 +342,10 @@ def test_view_exception_structured(proto_server):
         assert exc['message'] == 'boom'
         assert any(f['filename'] == '<webeditor>' and f['name'] == 'failing'
             for f in exc['frames'])
+        # Data that cannot be sent is an error, too:
+        c.getview('unencodable()', req=61)
+        _, terminal = c.recv_until_terminal(61)
+        assert 'cannot serialize' in terminal['exception']['message']
     finally:
         c.close()
 

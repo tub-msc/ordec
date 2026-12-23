@@ -4,12 +4,14 @@
 import io
 import os
 import re
+import struct
 from pathlib import Path
 import importlib.resources
 import pytest
 
 from ordec.lib.ihp130 import SG13G2
 from ordec.layout.gds_in import GdsReaderException
+from ordec.layout.webdata import webdata
 from ordec.layout import gdsrecords
 from ordec.layout import *
 from ordec.core import *
@@ -43,6 +45,22 @@ def test_gdsrecords_py():
             for name, start, end in structures:
                 assert gdsrecords.read_structure_py(data, start, end) \
                     == gdsrecords.read_structure(data, start, end)
+
+def test_gdsrecords_nonconforming():
+    """The C extension and the Python fallback agree on unusual records."""
+    def record(rt, dt, payload=b''):
+        return struct.pack('>HBB', 4 + len(payload), rt, dt) + payload
+    boundary = record(gdsrecords.BOUNDARY, 0) \
+        + record(gdsrecords.LAYER, 2, b'\0\1') + record(gdsrecords.DATATYPE, 2, b'\0\0')
+    for data in (
+        # ENDEL with payload:
+        record(gdsrecords.PATH, 0) + record(gdsrecords.ENDEL, 0, b'\0\0')
+            + record(gdsrecords.PATH, 0) + record(gdsrecords.ENDEL, 0),
+        # 20 int16 instead of 10 int32 coordinates:
+        boundary + record(gdsrecords.XY, 2, bytes(40)) + record(gdsrecords.ENDEL, 0),
+    ):
+        assert gdsrecords.read_structure(data, 0, len(data)) \
+            == gdsrecords.read_structure_py(data, 0, len(data))
 
 def test_gds_malformed(tmp_path):
     tech_layers = SG13G2().layers
@@ -695,6 +713,39 @@ def test_layoutinstance_subcursor():
     assert layout3.layout2_inst.layout1_inst.myrect.rect == \
         layout3.layout2_inst.loc_transform() * \
         layout2.layout1_inst.loc_transform() * layout1.myrect.rect
+
+def test_layoutinstancearray_single_row():
+    """cols=None or rows=None is one column or row for all consumers."""
+    layers = SG13G2().layers
+    sub = Layout(ref_layers=layers)
+    sub % LayoutRect(layer=layers.Metal1, rect=(0, 0, 100, 100))
+    sub = sub.freeze()
+    layout = Layout(ref_layers=layers)
+    layout % LayoutInstanceArray(ref=sub, pos=(0, 0), cols=3, vec_col=(200, 0))
+    layout % LayoutInstanceArray(ref=sub, pos=(0, 500), rows=2, vec_row=(0, 200))
+    layout = layout.freeze()
+    expected = {(0, 0), (200, 0), (400, 0), (0, 500), (0, 700)}
+
+    expanded = layout.thaw()
+    expand_instancearrays(expanded)
+    assert {tuple(i.pos) for i in expanded.all(LayoutInstance)} == expected
+    flat = layout.thaw()
+    flatten(flat)
+    assert {tuple(r.rect.southwest) for r in flat.all(LayoutRect)} == expected
+    assert len(webdata(layout)[1]['cells'][0]['instances']['cell']) == 5
+
+def test_write_gds_equal_sublayouts():
+    """Equal sub-layouts without cell share one GDS structure."""
+    layers = SG13G2().layers
+    top = Layout(ref_layers=layers)
+    for x in 0, 200:
+        sub = Layout(ref_layers=layers)
+        sub % LayoutRect(layer=layers.Metal1, rect=(0, 0, 100, 100))
+        top % LayoutInstance(ref=sub.freeze(), pos=(x, 0))
+    f = io.BytesIO()
+    write_gds(top.freeze(), f)
+    _, structures = gdsrecords.scan(f.getvalue())
+    assert len(structures) == 2
 
 def test_layoutinstancearray_subcursor():
     """

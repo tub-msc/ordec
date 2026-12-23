@@ -285,8 +285,8 @@ class Parameter:
         if self.factory is not None:
             # None is passed through so check() can handle optional/mandatory.
             return None if value is None else self.factory(value)
-        coerce_between_types = (R, float, int)
-        if self.type in coerce_between_types and isinstance(value, coerce_between_types):
+        # No coercion to int, which would silently truncate e.g. 2.9 to 2.
+        if self.type in (R, float) and isinstance(value, (R, float, int)):
             return self.type(value)
         elif self.type == R and isinstance(value, str):
             return R(value)
@@ -299,7 +299,9 @@ class Parameter:
                 return
             else:
                 raise ParameterError(f"Mandatory parameter {self.name!r} is missing.")    
-        if not isinstance(value, self.type):
+        # bool is a subclass of int, but True would end up as such in netlists.
+        # As True == 1, it would also share the cached cell with 1.
+        if not isinstance(value, self.type) or (self.type is int and type(value) is not int):
             raise ParameterError(f"Expected type {self.type.__name__} for parameter {self.name!r}.")
 
 class MetaCell(ABCMeta):
@@ -416,8 +418,8 @@ class MetaCell(ABCMeta):
                 return cls.instances[params]
             else:
                 obj = cls.__new__(cls, params)
-                cls.instances[params] = obj
                 cls.__init__(obj, params)
+                cls.instances[params] = obj
                 return obj
 
 @public
