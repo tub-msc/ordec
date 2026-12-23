@@ -349,6 +349,8 @@ def parallel_map(fn, items, max_workers: int=4) -> list:
     is generating: unlike in the caller's own thread, this is not detected
     as a recursion and waits until cancelled.
     """
+    if max_workers < 1:
+        raise ValueError("max_workers must be >= 1")
     items = list(items)
     if max_workers == 1:
         return [fn(item) for item in items]

@@ -109,6 +109,8 @@ def test_parallel_map():
         run.request_cancel()
         with pytest.raises(GenCancelled):
             parallel_map(lambda i: progress("never"), range(3))
+    with pytest.raises(ValueError, match="max_workers"):
+        parallel_map(fn, range(3), max_workers=0)
 
 def test_progress_without_sink():
     run = GenRun()
