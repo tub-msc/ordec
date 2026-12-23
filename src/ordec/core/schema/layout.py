@@ -412,7 +412,7 @@ class LayoutInstanceSubcursor(tuple):
                 # Otherwise, just drop the last part of the hierarchy:
                 return LayoutInstanceSubcursor(hier)
         else:
-            return self.__getattr('parent')
+            return self.__getattr__('parent')
 
     def __getattr__(self, name):
         node = self.node()
