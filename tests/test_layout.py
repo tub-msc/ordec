@@ -717,6 +717,19 @@ def test_layoutinstancearray_single_row():
     assert {tuple(r.rect.southwest) for r in flat.all(LayoutRect)} == expected
     assert len(webdata(layout)[1]['cells'][0]['instances']['cell']) == 5
 
+def test_write_gds_equal_sublayouts():
+    """Equal sub-layouts without cell share one GDS structure."""
+    layers = SG13G2().layers
+    top = Layout(ref_layers=layers)
+    for x in 0, 200:
+        sub = Layout(ref_layers=layers)
+        sub % LayoutRect(layer=layers.Metal1, rect=(0, 0, 100, 100))
+        top % LayoutInstance(ref=sub.freeze(), pos=(x, 0))
+    f = io.BytesIO()
+    write_gds(top.freeze(), f)
+    _, structures = gdsrecords.scan(f.getvalue())
+    assert len(structures) == 2
+
 def test_layoutinstancearray_subcursor():
     """
     Tests the handling of LayoutInstanceArrays by LayoutInstanceSubcursor.
