@@ -266,10 +266,16 @@ sg_cursor_at(Sg *sg, PyObject *args, PyObject *kwds)
 static PyObject *
 sg_get_root_cursor(Sg *sg, void *closure)
 {
+    int ti;
+    if (!st_row(&sg->st, 0, &ti))
+        Py_RETURN_NONE;
+    // The cached cursor is of another type if the root node was replaced,
+    // e.g. after a rollback of the transaction that added it.
+    NType *nt = sg->st.tabs[ti].nt;
+    if (sg->root_cursor && (PyObject *)Py_TYPE(sg->root_cursor)
+            != (sg->frozen ? nt->cur_frz : nt->cur_mut))
+        Py_CLEAR(sg->root_cursor);
     if (!sg->root_cursor) {
-        int ti;
-        if (!st_row(&sg->st, 0, &ti))
-            Py_RETURN_NONE;
         PyObject *c = sg_cursor(sg, 0, NPATH_NONE);
         if (!c)
             return NULL;
