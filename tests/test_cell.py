@@ -291,7 +291,8 @@ def test_discoverable_instances_repr_roundtrip():
 
     checked = 0
     for cls in set(all_subclasses(Cell)):
-        if cls.__abstractmethods__:
+        # Skip cells that other tests left behind.
+        if cls.__abstractmethods__ or not cls.__module__.startswith('ordec.lib.'):
             continue
         for inst in cls.discoverable_instances():
             assert eval(repr(inst), {cls.__name__: cls}) is inst
