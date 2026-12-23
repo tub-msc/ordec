@@ -48,7 +48,7 @@ def parse_signal_name(name):
         if ":" in inner:
             inst, port = inner.rsplit(":", 1)
             return (inst, port)
-        return (inner, "branch")
+        return (strip_type_prefix(inner), "branch")
     if name.startswith("@") and "[" in name:
         bracket = name.index("[")
         return (strip_type_prefix(name[1:bracket]), name[bracket+1:-1])
